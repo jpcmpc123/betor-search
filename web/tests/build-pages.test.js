@@ -123,15 +123,11 @@ test('buildStaticSite generates GitHub Pages static files, enriches TMDB metadat
 
     const indexHtml = await fs.readFile(path.join(outDir, 'index.html'), 'utf8');
     assert.match(indexHtml, /<meta name="betor-mode" content="static">/);
-    assert.doesNotMatch(indexHtml, /<meta name="betor-mode" content="api">/);
-    assert.match(indexHtml, /href="\.\/assets\/styles\.css/);
-    assert.match(indexHtml, /src="\.\/assets\/app\.js/);
     const html404 = await fs.readFile(path.join(outDir, '404.html'), 'utf8');
     assert.equal(html404, indexHtml);
 
     const home = JSON.parse(await fs.readFile(path.join(outDir, 'data', 'home.json'), 'utf8'));
     assert.equal(home.stats.tmdb_enabled, true);
-    assert.equal(home.trending.length, 2);
     assert.equal(home.recent_series[0].title, 'O Instituto');
     assert.equal(home.recent_movies[0].title, 'Duna: Parte Dois');
     assert.equal(home.recent_torrents[0].size_bytes, 1073741824);

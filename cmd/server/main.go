@@ -15,11 +15,9 @@ import (
 	catalogTransport "betor-search/internal/catalog/transport"
 	"betor-search/internal/health/application"
 	"betor-search/internal/health/transport"
-	providersApplication "betor-search/internal/providers/application"
 	searchApplication "betor-search/internal/search/application"
 	searchTransport "betor-search/internal/search/transport"
 	tmdbApplication "betor-search/internal/tmdb/application"
-	torrentindexerApplication "betor-search/internal/torrentindexer/application"
 )
 
 func main() {
@@ -41,13 +39,7 @@ func main() {
 
 	tmdbService := tmdbApplication.NewServiceFromEnv()
 	log.Printf("tmdb integration initialized: enabled=%t", tmdbService.Enabled())
-	torrentIndexerClient := torrentindexerApplication.NewClientFromEnv()
-	log.Printf("torrent-indexer integration initialized: enabled=%t url=%s", torrentIndexerClient.Enabled(), torrentIndexerClient.BaseURL())
-	extraProvidersClient := providersApplication.NewClientFromEnv()
-	log.Printf("extra providers initialized: enabled=%t status=%+v", extraProvidersClient.Enabled(), extraProvidersClient.Status())
 	catalogViewService := catalogApplication.NewService(&catalogService, tmdbService)
-	catalogViewService.SetTorrentIndexer(torrentIndexerClient)
-	catalogViewService.SetExtraProviders(extraProvidersClient)
 
 	healthService := application.NewServiceWithCatalog("betor-search-catalog", &catalogService)
 	mux := http.NewServeMux()

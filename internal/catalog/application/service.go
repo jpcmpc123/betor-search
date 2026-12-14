@@ -12,10 +12,8 @@ import (
 	"time"
 	"unicode"
 
-	providersApplication "betor-search/internal/providers/application"
 	searchApplication "betor-search/internal/search/application"
 	tmdbApplication "betor-search/internal/tmdb/application"
-	torrentindexerApplication "betor-search/internal/torrentindexer/application"
 )
 
 var (
@@ -36,19 +34,6 @@ type TMDBClient interface {
 	SearchMulti(ctx context.Context, query, itemType string) ([]tmdbApplication.SearchHit, error)
 }
 
-type TorrentIndexerClient interface {
-	Enabled() bool
-	Search(ctx context.Context, query string, limit int) ([]searchApplication.Item, error)
-	SearchForTitle(ctx context.Context, mediaType, imdbID, title, originalTitle, year string, limit int) ([]searchApplication.Item, error)
-}
-
-type ExtraProvidersClient interface {
-	Enabled() bool
-	Status() providersApplication.ProviderStatus
-	Search(ctx context.Context, query, mediaType string, limit int) ([]searchApplication.Item, error)
-	SearchForTitle(ctx context.Context, mediaType, imdbID, title, originalTitle, year string, limit int) ([]searchApplication.Item, error)
-}
-
 type ProviderStat struct {
 	Slug  string `json:"slug"`
 	Label string `json:"label"`
@@ -56,15 +41,13 @@ type ProviderStat struct {
 }
 
 type CatalogStats struct {
-	TotalTorrents         int                                  `json:"total_torrents"`
-	TotalMovies           int                                  `json:"total_movies"`
-	TotalSeries           int                                  `json:"total_series"`
-	UniqueTitles          int                                  `json:"unique_titles"`
-	TMDBEnabled           bool                                 `json:"tmdb_enabled"`
-	TorrentIndexerEnabled bool                                 `json:"torrent_indexer_enabled,omitempty"`
-	ExtraProviders        *providersApplication.ProviderStatus `json:"extra_providers,omitempty"`
-	CatalogGeneratedAt    time.Time                            `json:"catalog_generated_at"`
-	CatalogStatus         string                               `json:"catalog_status"`
+	TotalTorrents      int       `json:"total_torrents"`
+	TotalMovies        int       `json:"total_movies"`
+	TotalSeries        int       `json:"total_series"`
+	UniqueTitles       int       `json:"unique_titles"`
+	TMDBEnabled        bool      `json:"tmdb_enabled"`
+	CatalogGeneratedAt time.Time `json:"catalog_generated_at"`
+	CatalogStatus      string    `json:"catalog_status"`
 }
 
 type CatalogTitle struct {
@@ -93,30 +76,28 @@ type CatalogTitle struct {
 }
 
 type EnrichedTorrent struct {
-	ID              string                      `json:"id"`
-	ItemType        string                      `json:"item_type"`
-	TMDBID          string                      `json:"tmdb_id,omitempty"`
-	IMDBID          string                      `json:"imdb_id,omitempty"`
-	Title           string                      `json:"title"`
-	PosterURL       string                      `json:"poster_url,omitempty"`
-	Year            string                      `json:"year,omitempty"`
-	ReleaseName     string                      `json:"release_name"`
-	NormalizedTitle string                      `json:"normalized_title,omitempty"`
-	ProviderSlug    string                      `json:"provider_slug"`
-	ProviderLabel   string                      `json:"provider_label"`
-	ProviderURL     string                      `json:"provider_url,omitempty"`
-	MagnetURI       string                      `json:"magnet_uri"`
-	MagnetXT        string                      `json:"magnet_xt,omitempty"`
-	Languages       []string                    `json:"languages,omitempty"`
-	Seasons         []int                       `json:"seasons,omitempty"`
-	Episodes        []searchApplication.Episode `json:"episodes,omitempty"`
-	SizeBytes       int64                       `json:"size_bytes,omitempty"`
-	QualityTags     []string                    `json:"quality_tags,omitempty"`
-	NumSeeds        int                         `json:"num_seeds,omitempty"`
-	NumPeers        int                         `json:"num_peers,omitempty"`
-	Source          string                      `json:"source,omitempty"`
-	InsertedAt      time.Time                   `json:"inserted_at"`
-	UpdatedAt       time.Time                   `json:"updated_at,omitempty"`
+	ID            string                      `json:"id"`
+	ItemType      string                      `json:"item_type"`
+	TMDBID        string                      `json:"tmdb_id,omitempty"`
+	IMDBID        string                      `json:"imdb_id,omitempty"`
+	Title         string                      `json:"title"`
+	PosterURL     string                      `json:"poster_url,omitempty"`
+	Year          string                      `json:"year,omitempty"`
+	ReleaseName   string                      `json:"release_name"`
+	ProviderSlug  string                      `json:"provider_slug"`
+	ProviderLabel string                      `json:"provider_label"`
+	ProviderURL   string                      `json:"provider_url,omitempty"`
+	MagnetURI     string                      `json:"magnet_uri"`
+	MagnetXT      string                      `json:"magnet_xt,omitempty"`
+	Languages     []string                    `json:"languages,omitempty"`
+	Seasons       []int                       `json:"seasons,omitempty"`
+	Episodes      []searchApplication.Episode `json:"episodes,omitempty"`
+	SizeBytes     int64                       `json:"size_bytes,omitempty"`
+	QualityTags   []string                    `json:"quality_tags,omitempty"`
+	NumSeeds      int                         `json:"num_seeds,omitempty"`
+	NumPeers      int                         `json:"num_peers,omitempty"`
+	InsertedAt    time.Time                   `json:"inserted_at"`
+	UpdatedAt     time.Time                   `json:"updated_at,omitempty"`
 }
 
 type HomeResponse struct {
@@ -184,8 +165,6 @@ type indexedItem struct {
 	fallbackTitle    string
 	normalizedSearch string
 	providerLabel    string
-	infoHash         string
-	source           string
 	sizeBytes        int64
 	qualityTags      []string
 	seasons          []int
@@ -214,7 +193,6 @@ type catalogIndex struct {
 	generatedAt  time.Time
 	sortedItems  []indexedItem
 	byTMDBKey    map[string][]int
-	byIMDB       map[string][]int
 	groupByKey   map[string]titleGroup
 	uniqueMovies []titleGroup
 	uniqueSeries []titleGroup
@@ -225,10 +203,8 @@ type catalogIndex struct {
 }
 
 type Service struct {
-	source         CatalogSource
-	tmdb           TMDBClient
-	indexer        TorrentIndexerClient
-	extraProviders ExtraProvidersClient
+	source CatalogSource
+	tmdb   TMDBClient
 
 	mu    sync.RWMutex
 	index *catalogIndex
@@ -241,31 +217,14 @@ func NewService(source CatalogSource, tmdb TMDBClient) *Service {
 	}
 }
 
-func (s *Service) SetTorrentIndexer(indexer TorrentIndexerClient) {
-	s.indexer = indexer
-}
-
-func (s *Service) SetExtraProviders(client ExtraProvidersClient) {
-	s.extraProviders = client
-}
-
 func (s *Service) tmdbEnabled() bool {
 	return s.tmdb != nil && s.tmdb.Enabled()
-}
-
-func (s *Service) torrentIndexerEnabled() bool {
-	return s.indexer != nil && s.indexer.Enabled()
-}
-
-func (s *Service) extraProvidersEnabled() bool {
-	return s.extraProviders != nil && s.extraProviders.Enabled()
 }
 
 func (s *Service) getIndex() *catalogIndex {
 	if s.source == nil {
 		return &catalogIndex{
 			byTMDBKey:  make(map[string][]int),
-			byIMDB:     make(map[string][]int),
 			groupByKey: make(map[string]titleGroup),
 		}
 	}
@@ -291,90 +250,6 @@ func (s *Service) getIndex() *catalogIndex {
 	return rebuilt
 }
 
-func buildIndexedItem(item searchApplication.Item) indexedItem {
-	mediaType, ok := tmdbApplication.NormalizeMediaType(item.ItemType)
-	if !ok {
-		mediaType = strings.ToLower(strings.TrimSpace(item.ItemType))
-	}
-
-	displayName := strings.TrimSpace(item.TorrentName)
-	if displayName == "" {
-		displayName = strings.TrimSpace(item.MagnetDN)
-	}
-	if displayName == "" {
-		displayName = extractDNFromMagnet(item.MagnetURI)
-	}
-
-	providerSlug := strings.TrimSpace(item.ProviderSlug)
-	providerLabel := humanizeProvider(providerSlug)
-	fallbackTitle := cleanFallbackTitle(displayName)
-	if fallbackTitle == "" {
-		fallbackTitle = displayName
-	}
-
-	tmdbID := strings.TrimSpace(item.TMDBID)
-	tmdbKey := ""
-	if tmdbID != "" && (mediaType == "movie" || mediaType == "tv") {
-		tmdbKey = mediaType + ":" + tmdbID
-	}
-
-	seasons := collectItemSeasons(item, mediaType, displayName)
-	ts := item.InsertedAt
-	if ts.IsZero() {
-		ts = item.UpdatedAt
-	}
-
-	urlPathHint := ""
-	if strings.HasPrefix(item.ID, "ti:") && item.ProviderURL != "" {
-		if parsed, err := url.Parse(item.ProviderURL); err == nil {
-			urlPathHint = parsed.Path
-		}
-	}
-
-	searchSource := strings.Join([]string{
-		displayName,
-		fallbackTitle,
-		urlPathHint,
-		providerSlug,
-		providerLabel,
-		strings.TrimSpace(item.IMDBID),
-		tmdbID,
-	}, " ")
-
-	source := "betor"
-	switch {
-	case strings.HasPrefix(item.ID, "ti:"):
-		source = "torrent-indexer"
-	case strings.HasPrefix(item.ID, "nyaa:"):
-		source = "nyaa"
-	case strings.HasPrefix(item.ID, "eztv:"):
-		source = "eztv"
-	case strings.HasPrefix(item.ID, "yts:"):
-		source = "yts"
-	case strings.HasPrefix(item.ID, "apibay:"):
-		source = "apibay"
-	case strings.HasPrefix(item.ID, "df:"):
-		source = "dfindexer"
-	}
-
-	return indexedItem{
-		item:             item,
-		mediaType:        mediaType,
-		tmdbID:           tmdbID,
-		tmdbKey:          tmdbKey,
-		displayName:      displayName,
-		fallbackTitle:    fallbackTitle,
-		normalizedSearch: normalizeSearchText(searchSource),
-		providerLabel:    providerLabel,
-		infoHash:         torrentindexerApplication.ExtractInfoHash(item.MagnetURI, item.MagnetXT),
-		source:           source,
-		sizeBytes:        resolveSizeBytes(item),
-		qualityTags:      extractQualityTags(displayName),
-		seasons:          seasons,
-		insertedAt:       ts,
-	}
-}
-
 func buildCatalogIndex(rawItems []searchApplication.Item, meta searchApplication.CatalogMetadata) *catalogIndex {
 	indexed := make([]indexedItem, 0, len(rawItems))
 	totalMovies := 0
@@ -382,16 +257,69 @@ func buildCatalogIndex(rawItems []searchApplication.Item, meta searchApplication
 	providerCounts := make(map[string]int)
 
 	for _, item := range rawItems {
-		entry := buildIndexedItem(item)
-		if entry.mediaType == "movie" {
+		mediaType, ok := tmdbApplication.NormalizeMediaType(item.ItemType)
+		if !ok {
+			mediaType = strings.ToLower(strings.TrimSpace(item.ItemType))
+		}
+		if mediaType == "movie" {
 			totalMovies++
-		} else if entry.mediaType == "tv" {
+		} else if mediaType == "tv" {
 			totalSeries++
 		}
-		if slug := strings.TrimSpace(item.ProviderSlug); slug != "" {
-			providerCounts[slug]++
+
+		displayName := strings.TrimSpace(item.TorrentName)
+		if displayName == "" {
+			displayName = strings.TrimSpace(item.MagnetDN)
 		}
-		indexed = append(indexed, entry)
+		if displayName == "" {
+			displayName = extractDNFromMagnet(item.MagnetURI)
+		}
+
+		providerSlug := strings.TrimSpace(item.ProviderSlug)
+		if providerSlug != "" {
+			providerCounts[providerSlug]++
+		}
+		providerLabel := humanizeProvider(providerSlug)
+		fallbackTitle := cleanFallbackTitle(displayName)
+		if fallbackTitle == "" {
+			fallbackTitle = displayName
+		}
+
+		tmdbID := strings.TrimSpace(item.TMDBID)
+		tmdbKey := ""
+		if tmdbID != "" && (mediaType == "movie" || mediaType == "tv") {
+			tmdbKey = mediaType + ":" + tmdbID
+		}
+
+		seasons := collectItemSeasons(item, mediaType, displayName)
+		ts := item.InsertedAt
+		if ts.IsZero() {
+			ts = item.UpdatedAt
+		}
+
+		searchSource := strings.Join([]string{
+			displayName,
+			fallbackTitle,
+			providerSlug,
+			providerLabel,
+			strings.TrimSpace(item.IMDBID),
+			tmdbID,
+		}, " ")
+
+		indexed = append(indexed, indexedItem{
+			item:             item,
+			mediaType:        mediaType,
+			tmdbID:           tmdbID,
+			tmdbKey:          tmdbKey,
+			displayName:      displayName,
+			fallbackTitle:    fallbackTitle,
+			normalizedSearch: normalizeSearchText(searchSource),
+			providerLabel:    providerLabel,
+			sizeBytes:        resolveSizeBytes(item),
+			qualityTags:      extractQualityTags(displayName),
+			seasons:          seasons,
+			insertedAt:       ts,
+		})
 	}
 
 	sort.Slice(indexed, func(i, j int) bool {
@@ -407,14 +335,10 @@ func buildCatalogIndex(rawItems []searchApplication.Item, meta searchApplication
 	})
 
 	byTMDBKey := make(map[string][]int)
-	byIMDB := make(map[string][]int)
 	groupMap := make(map[string]*titleGroup)
 	groupOrder := make([]string, 0)
 
 	for idx, entry := range indexed {
-		if imdb := strings.ToLower(strings.TrimSpace(entry.item.IMDBID)); imdb != "" {
-			byIMDB[imdb] = append(byIMDB[imdb], idx)
-		}
 		if entry.tmdbKey == "" {
 			continue
 		}
@@ -503,7 +427,6 @@ func buildCatalogIndex(rawItems []searchApplication.Item, meta searchApplication
 		generatedAt:  meta.GeneratedAt,
 		sortedItems:  indexed,
 		byTMDBKey:    byTMDBKey,
-		byIMDB:       byIMDB,
 		groupByKey:   finalGroups,
 		uniqueMovies: uniqueMovies,
 		uniqueSeries: uniqueSeries,
@@ -512,109 +435,6 @@ func buildCatalogIndex(rawItems []searchApplication.Item, meta searchApplication
 		totalMovies:  totalMovies,
 		totalSeries:  totalSeries,
 	}
-}
-
-func mergeLiveEntries(base []indexedItem, liveItems []searchApplication.Item, filter func(indexedItem) bool, idx *catalogIndex) []indexedItem {
-	if len(liveItems) == 0 {
-		return base
-	}
-
-	merged := make([]indexedItem, len(base))
-	copy(merged, base)
-
-	keyToIdx := make(map[string]int, len(merged))
-	for i, entry := range merged {
-		key := ""
-		if entry.infoHash != "" {
-			key = "btih:" + entry.infoHash
-		} else if entry.item.MagnetURI != "" {
-			key = "magnet:" + entry.item.MagnetURI
-		}
-		if key != "" {
-			if _, exists := keyToIdx[key]; !exists {
-				keyToIdx[key] = i
-			}
-		}
-	}
-
-	extra := make([]indexedItem, 0, len(liveItems))
-	for _, raw := range liveItems {
-		if raw.TMDBID == "" && idx != nil && len(idx.byIMDB) > 0 {
-			if imdb := strings.ToLower(strings.TrimSpace(raw.IMDBID)); imdb != "" {
-				if hits := idx.byIMDB[imdb]; len(hits) > 0 {
-					linked := idx.sortedItems[hits[0]]
-					if linked.tmdbID != "" {
-						raw.TMDBID = linked.tmdbID
-						if linked.mediaType != "" {
-							raw.ItemType = linked.mediaType
-						}
-					}
-				}
-			}
-		}
-
-		entry := buildIndexedItem(raw)
-		if entry.source == "betor" {
-			entry.source = "torrent-indexer"
-		}
-
-		key := ""
-		if entry.infoHash != "" {
-			key = "btih:" + entry.infoHash
-		} else if entry.item.MagnetURI != "" {
-			key = "magnet:" + entry.item.MagnetURI
-		}
-
-		if key != "" {
-			if existingIdx, exists := keyToIdx[key]; exists {
-				existing := &merged[existingIdx]
-				if existing.sizeBytes <= 0 && entry.sizeBytes > 0 {
-					existing.sizeBytes = entry.sizeBytes
-				}
-				if existing.item.TorrentNumSeeds <= 0 && entry.item.TorrentNumSeeds > 0 {
-					existing.item.TorrentNumSeeds = entry.item.TorrentNumSeeds
-				}
-				if existing.item.TorrentNumPeers <= 0 && entry.item.TorrentNumPeers > 0 {
-					existing.item.TorrentNumPeers = entry.item.TorrentNumPeers
-				}
-				if existing.item.IMDBID == "" && entry.item.IMDBID != "" {
-					existing.item.IMDBID = entry.item.IMDBID
-				}
-				continue
-			}
-		}
-
-		if filter != nil && !filter(entry) {
-			continue
-		}
-
-		if key != "" {
-			keyToIdx[key] = len(merged) + len(extra)
-		}
-		extra = append(extra, entry)
-	}
-
-	if len(extra) == 0 {
-		return merged
-	}
-
-	combined := make([]indexedItem, 0, len(merged)+len(extra))
-	combined = append(combined, merged...)
-	combined = append(combined, extra...)
-
-	sort.SliceStable(combined, func(i, j int) bool {
-		left := combined[i].insertedAt
-		right := combined[j].insertedAt
-		if !left.Equal(right) {
-			return left.After(right)
-		}
-		if combined[i].item.TorrentNumSeeds != combined[j].item.TorrentNumSeeds {
-			return combined[i].item.TorrentNumSeeds > combined[j].item.TorrentNumSeeds
-		}
-		return combined[i].item.ID > combined[j].item.ID
-	})
-
-	return combined
 }
 
 func (s *Service) Home(ctx context.Context) HomeResponse {
@@ -677,12 +497,6 @@ func (s *Service) Home(ctx context.Context) HomeResponse {
 	providers := make([]ProviderStat, len(idx.providers))
 	copy(providers, idx.providers)
 
-	var extraProvStatus *providersApplication.ProviderStatus
-	if s.extraProviders != nil {
-		st := s.extraProviders.Status()
-		extraProvStatus = &st
-	}
-
 	return HomeResponse{
 		Featured:      featured,
 		RecentMovies:  movies,
@@ -690,15 +504,13 @@ func (s *Service) Home(ctx context.Context) HomeResponse {
 		RecentTorrent: torrents,
 		Providers:     providers,
 		Stats: CatalogStats{
-			TotalTorrents:         len(idx.sortedItems),
-			TotalMovies:           idx.totalMovies,
-			TotalSeries:           idx.totalSeries,
-			UniqueTitles:          len(idx.uniqueAll),
-			TMDBEnabled:           s.tmdbEnabled(),
-			TorrentIndexerEnabled: s.torrentIndexerEnabled(),
-			ExtraProviders:        extraProvStatus,
-			CatalogGeneratedAt:    meta.GeneratedAt,
-			CatalogStatus:         status,
+			TotalTorrents:      len(idx.sortedItems),
+			TotalMovies:        idx.totalMovies,
+			TotalSeries:        idx.totalSeries,
+			UniqueTitles:       len(idx.uniqueAll),
+			TMDBEnabled:        s.tmdbEnabled(),
+			CatalogGeneratedAt: meta.GeneratedAt,
+			CatalogStatus:      status,
 		},
 	}
 }
@@ -789,78 +601,34 @@ func (s *Service) BrowseTorrents(ctx context.Context, filter TorrentBrowseFilter
 	cleanLang := strings.ToLower(strings.TrimSpace(filter.Language))
 	cleanTMDB := strings.TrimSpace(filter.TMDBID)
 	cleanIMDB := strings.TrimSpace(filter.IMDBID)
-	trimmedQ := strings.TrimSpace(filter.Q)
-	tokens := tokenizeSearchQuery(trimmedQ)
-	exactID := classifyQueryIdentifier(trimmedQ)
+	tokens := tokenizeSearchQuery(filter.Q)
+	exactID := classifyQueryIdentifier(filter.Q)
 
-	var (
-		liveWG     sync.WaitGroup
-		tiItems    []searchApplication.Item
-		extraItems []searchApplication.Item
-	)
-	if len([]rune(trimmedQ)) >= 2 || cleanIMDB != "" {
-		liveQuery := cleanIMDB
-		if liveQuery == "" {
-			liveQuery = trimmedQ
-		}
-		if s.torrentIndexerEnabled() {
-			liveWG.Add(1)
-			go func() {
-				defer liveWG.Done()
-				if res, err := s.indexer.Search(ctx, liveQuery, 100); err == nil {
-					tiItems = res
-				}
-			}()
-		}
-		if s.extraProvidersEnabled() {
-			liveWG.Add(1)
-			go func() {
-				defer liveWG.Done()
-				if res, err := s.extraProviders.Search(ctx, liveQuery, normType, 80); err == nil {
-					extraItems = res
-				}
-			}()
-		}
-		liveWG.Wait()
-	}
-	liveItems := make([]searchApplication.Item, 0, len(tiItems)+len(extraItems))
-	liveItems = append(liveItems, tiItems...)
-	liveItems = append(liveItems, extraItems...)
-
-	matchEntry := func(entry indexedItem) bool {
-		if hasType && entry.mediaType != normType {
-			return false
-		}
-		if cleanProvider != "" && strings.ToLower(strings.TrimSpace(entry.item.ProviderSlug)) != cleanProvider {
-			return false
-		}
-		if cleanLang != "" && !matchesLanguageList(entry.item.Languages, cleanLang) {
-			return false
-		}
-		if filter.Season > 0 && !containsInt(entry.seasons, filter.Season) {
-			return false
-		}
-		if cleanTMDB != "" && entry.tmdbID != cleanTMDB {
-			return false
-		}
-		if cleanIMDB != "" && !strings.EqualFold(strings.TrimSpace(entry.item.IMDBID), cleanIMDB) {
-			return false
-		}
-		if len(tokens) > 0 && !entryMatchesQuery(entry, tokens, exactID) {
-			return false
-		}
-		return true
-	}
-
-	baseMatched := make([]indexedItem, 0)
+	matched := make([]indexedItem, 0)
 	for _, entry := range idx.sortedItems {
-		if !matchEntry(entry) {
+		if hasType && entry.mediaType != normType {
 			continue
 		}
-		baseMatched = append(baseMatched, entry)
+		if cleanProvider != "" && strings.ToLower(strings.TrimSpace(entry.item.ProviderSlug)) != cleanProvider {
+			continue
+		}
+		if cleanLang != "" && !matchesLanguageList(entry.item.Languages, cleanLang) {
+			continue
+		}
+		if filter.Season > 0 && !containsInt(entry.seasons, filter.Season) {
+			continue
+		}
+		if cleanTMDB != "" && entry.tmdbID != cleanTMDB {
+			continue
+		}
+		if cleanIMDB != "" && !strings.EqualFold(strings.TrimSpace(entry.item.IMDBID), cleanIMDB) {
+			continue
+		}
+		if len(tokens) > 0 && !entryMatchesQuery(entry, tokens, exactID) {
+			continue
+		}
+		matched = append(matched, entry)
 	}
-
-	matched := mergeLiveEntries(baseMatched, liveItems, matchEntry, idx)
 
 	total := len(matched)
 	start := (page - 1) * size
@@ -915,57 +683,21 @@ func (s *Service) Search(ctx context.Context, query, itemType, language, provide
 	tokens := tokenizeSearchQuery(trimmedQuery)
 	exactID := classifyQueryIdentifier(trimmedQuery)
 
-	var (
-		wg             sync.WaitGroup
-		tmdbHits       []tmdbApplication.SearchHit
-		liveItems      []searchApplication.Item
-		liveExtraItems []searchApplication.Item
-	)
+	var tmdbHits []tmdbApplication.SearchHit
 	tmdbRank := make(map[string]int)
-
 	if trimmedQuery != "" && s.tmdbEnabled() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if hits, err := s.tmdb.SearchMulti(ctx, trimmedQuery, normType); err == nil {
-				tmdbHits = hits
+		if hits, err := s.tmdb.SearchMulti(ctx, trimmedQuery, normType); err == nil {
+			tmdbHits = hits
+			for rank, hit := range hits {
+				key := hit.MediaType + ":" + hit.TMDBID
+				if _, exists := tmdbRank[key]; !exists {
+					tmdbRank[key] = rank
+				}
 			}
-		}()
-	}
-
-	if len([]rune(trimmedQuery)) >= 2 && size > 6 && s.torrentIndexerEnabled() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if items, err := s.indexer.Search(ctx, trimmedQuery, 60); err == nil {
-				liveItems = items
-			}
-		}()
-	}
-
-	if len([]rune(trimmedQuery)) >= 2 && size > 6 && s.extraProvidersEnabled() {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if items, err := s.extraProviders.Search(ctx, trimmedQuery, normType, 60); err == nil {
-				liveExtraItems = items
-			}
-		}()
-	}
-
-	wg.Wait()
-	if len(liveExtraItems) > 0 {
-		liveItems = append(liveItems, liveExtraItems...)
-	}
-
-	for rank, hit := range tmdbHits {
-		key := hit.MediaType + ":" + hit.TMDBID
-		if _, exists := tmdbRank[key]; !exists {
-			tmdbRank[key] = rank
 		}
 	}
 
-	baseMatchedItems := make([]indexedItem, 0)
+	matchedItems := make([]indexedItem, 0)
 	matchedGroupKeys := make(map[string]struct{})
 
 	for _, entry := range idx.sortedItems {
@@ -991,42 +723,9 @@ func (s *Service) Search(ctx context.Context, query, itemType, language, provide
 			continue
 		}
 
-		baseMatchedItems = append(baseMatchedItems, entry)
+		matchedItems = append(matchedItems, entry)
 		if entry.tmdbKey != "" {
 			matchedGroupKeys[entry.tmdbKey] = struct{}{}
-		}
-	}
-
-	matchedItems := mergeLiveEntries(baseMatchedItems, liveItems, func(entry indexedItem) bool {
-		if hasType && entry.mediaType != normType {
-			return false
-		}
-		if cleanProvider != "" && strings.ToLower(strings.TrimSpace(entry.item.ProviderSlug)) != cleanProvider {
-			return false
-		}
-		if cleanLang != "" && !matchesLanguageList(entry.item.Languages, cleanLang) {
-			return false
-		}
-		if len(tokens) == 0 {
-			return true
-		}
-		if _, viaTMDB := tmdbRank[entry.tmdbKey]; viaTMDB && entry.tmdbKey != "" {
-			return true
-		}
-		return entryMatchesQuery(entry, tokens, exactID)
-	}, idx)
-
-	extraByTmdbKey := make(map[string]int)
-	extraByIMDB := make(map[string]int)
-	for _, entry := range matchedItems {
-		if entry.source != "" && entry.source != "betor" {
-			if entry.tmdbKey != "" {
-				matchedGroupKeys[entry.tmdbKey] = struct{}{}
-				extraByTmdbKey[entry.tmdbKey]++
-			}
-			if imdb := strings.ToLower(strings.TrimSpace(entry.item.IMDBID)); imdb != "" {
-				extraByIMDB[imdb]++
-			}
 		}
 	}
 
@@ -1086,16 +785,7 @@ func (s *Service) Search(ctx context.Context, query, itemType, language, provide
 
 	titles := make([]CatalogTitle, 0, len(rankedGroups))
 	for _, rg := range rankedGroups {
-		ct := buildCatalogTitle(rg.group, tmdbMap)
-		key := ct.ItemType + ":" + ct.TMDBID
-		boost := extraByTmdbKey[key]
-		if ct.IMDBID != "" {
-			if imBoost := extraByIMDB[strings.ToLower(ct.IMDBID)]; imBoost > boost {
-				boost = imBoost
-			}
-		}
-		ct.TorrentCount += boost
-		titles = append(titles, ct)
+		titles = append(titles, buildCatalogTitle(rg.group, tmdbMap))
 	}
 
 	torrents := make([]EnrichedTorrent, 0, len(pageItems))
@@ -1175,8 +865,7 @@ func (s *Service) TitleDetail(ctx context.Context, itemType, tmdbID string) (Tit
 	}
 
 	var catalogTitle CatalogTitle
-	grp, exists := idx.groupByKey[key]
-	if exists {
+	if grp, exists := idx.groupByKey[key]; exists {
 		catalogTitle = buildCatalogTitle(grp, tmdbMap)
 	} else {
 		catalogTitle = CatalogTitle{
@@ -1200,76 +889,13 @@ func (s *Service) TitleDetail(ctx context.Context, itemType, tmdbID string) (Tit
 		}
 	}
 
-	baseEntries := make([]indexedItem, 0, len(indices))
-	for _, i := range indices {
-		baseEntries = append(baseEntries, idx.sortedItems[i])
-	}
-
-	var (
-		titleWG       sync.WaitGroup
-		tiTitleItems  []searchApplication.Item
-		extTitleItems []searchApplication.Item
-	)
-	if catalogTitle.IMDBID != "" || catalogTitle.Title != "" {
-		if s.torrentIndexerEnabled() {
-			titleWG.Add(1)
-			go func() {
-				defer titleWG.Done()
-				if items, err := s.indexer.SearchForTitle(
-					ctx,
-					normType,
-					catalogTitle.IMDBID,
-					catalogTitle.Title,
-					catalogTitle.OriginalTitle,
-					catalogTitle.Year,
-					60,
-				); err == nil && len(items) > 0 {
-					for i := range items {
-						items[i].TMDBID = cleanID
-						items[i].ItemType = normType
-					}
-					tiTitleItems = items
-				}
-			}()
-		}
-		if s.extraProvidersEnabled() {
-			titleWG.Add(1)
-			go func() {
-				defer titleWG.Done()
-				if items, err := s.extraProviders.SearchForTitle(
-					ctx,
-					normType,
-					catalogTitle.IMDBID,
-					catalogTitle.Title,
-					catalogTitle.OriginalTitle,
-					catalogTitle.Year,
-					60,
-				); err == nil && len(items) > 0 {
-					for i := range items {
-						items[i].TMDBID = cleanID
-						items[i].ItemType = normType
-					}
-					extTitleItems = items
-				}
-			}()
-		}
-		titleWG.Wait()
-	}
-
-	liveTitleItems := make([]searchApplication.Item, 0, len(tiTitleItems)+len(extTitleItems))
-	liveTitleItems = append(liveTitleItems, tiTitleItems...)
-	liveTitleItems = append(liveTitleItems, extTitleItems...)
-
-	mergedEntries := mergeLiveEntries(baseEntries, liveTitleItems, nil, idx)
-	sortTitleEntries(mergedEntries)
-	catalogTitle.TorrentCount = len(mergedEntries)
-
-	torrents := make([]EnrichedTorrent, 0, len(mergedEntries))
+	torrents := make([]EnrichedTorrent, 0, len(indices))
 	seasonSet := make(map[int]struct{})
 	langSet := make(map[string]struct{})
 	providerSet := make(map[string]struct{})
 
-	for _, entry := range mergedEntries {
+	for _, i := range indices {
+		entry := idx.sortedItems[i]
 		torrents = append(torrents, buildEnrichedTorrent(entry, tmdbMap))
 		for _, season := range entry.seasons {
 			seasonSet[season] = struct{}{}
@@ -1375,35 +1001,6 @@ func buildCatalogTitle(grp titleGroup, tmdbMap map[string]tmdbApplication.MediaS
 	}
 }
 
-func hasBrazilianLanguage(entry indexedItem) bool {
-	for _, lang := range entry.item.Languages {
-		lower := strings.ToLower(strings.TrimSpace(lang))
-		if strings.Contains(lower, "pt-br") || lower == "pt" || strings.Contains(lower, "portug") || strings.Contains(lower, "dual") {
-			return true
-		}
-	}
-	lowerName := strings.ToLower(entry.displayName)
-	return strings.Contains(lowerName, "dual") ||
-		strings.Contains(lowerName, "dublado") ||
-		strings.Contains(lowerName, "pt-br") ||
-		strings.Contains(lowerName, "ptbr") ||
-		strings.Contains(lowerName, "legendado")
-}
-
-func sortTitleEntries(entries []indexedItem) {
-	sort.SliceStable(entries, func(i, j int) bool {
-		aBr := hasBrazilianLanguage(entries[i])
-		bBr := hasBrazilianLanguage(entries[j])
-		if aBr != bBr {
-			return aBr
-		}
-		if entries[i].item.TorrentNumSeeds != entries[j].item.TorrentNumSeeds {
-			return entries[i].item.TorrentNumSeeds > entries[j].item.TorrentNumSeeds
-		}
-		return entries[i].insertedAt.After(entries[j].insertedAt)
-	})
-}
-
 func buildEnrichedTorrent(entry indexedItem, tmdbMap map[string]tmdbApplication.MediaSummary) EnrichedTorrent {
 	summary, hasTMDB := tmdbMap[entry.tmdbKey]
 	title := entry.fallbackTitle
@@ -1411,30 +1008,28 @@ func buildEnrichedTorrent(entry indexedItem, tmdbMap map[string]tmdbApplication.
 		title = summary.Title
 	}
 	return EnrichedTorrent{
-		ID:              entry.item.ID,
-		ItemType:        entry.mediaType,
-		TMDBID:          entry.tmdbID,
-		IMDBID:          strings.TrimSpace(entry.item.IMDBID),
-		Title:           title,
-		PosterURL:       summary.PosterURL,
-		Year:            summary.Year,
-		ReleaseName:     entry.displayName,
-		NormalizedTitle: searchApplication.NormalizeReleaseTitle(entry.displayName, entry.mediaType, entry.item.Languages, entry.seasons, entry.item.Episodes),
-		ProviderSlug:    entry.item.ProviderSlug,
-		ProviderLabel:   entry.providerLabel,
-		ProviderURL:     entry.item.ProviderURL,
-		MagnetURI:       entry.item.MagnetURI,
-		MagnetXT:        entry.item.MagnetXT,
-		Languages:       append([]string(nil), entry.item.Languages...),
-		Seasons:         append([]int(nil), entry.seasons...),
-		Episodes:        append([]searchApplication.Episode(nil), entry.item.Episodes...),
-		SizeBytes:       entry.sizeBytes,
-		QualityTags:     append([]string(nil), entry.qualityTags...),
-		NumSeeds:        entry.item.TorrentNumSeeds,
-		NumPeers:        entry.item.TorrentNumPeers,
-		Source:          entry.source,
-		InsertedAt:      entry.insertedAt,
-		UpdatedAt:       entry.item.UpdatedAt,
+		ID:            entry.item.ID,
+		ItemType:      entry.mediaType,
+		TMDBID:        entry.tmdbID,
+		IMDBID:        strings.TrimSpace(entry.item.IMDBID),
+		Title:         title,
+		PosterURL:     summary.PosterURL,
+		Year:          summary.Year,
+		ReleaseName:   entry.displayName,
+		ProviderSlug:  entry.item.ProviderSlug,
+		ProviderLabel: entry.providerLabel,
+		ProviderURL:   entry.item.ProviderURL,
+		MagnetURI:     entry.item.MagnetURI,
+		MagnetXT:      entry.item.MagnetXT,
+		Languages:     append([]string(nil), entry.item.Languages...),
+		Seasons:       append([]int(nil), entry.seasons...),
+		Episodes:      append([]searchApplication.Episode(nil), entry.item.Episodes...),
+		SizeBytes:     entry.sizeBytes,
+		QualityTags:   append([]string(nil), entry.qualityTags...),
+		NumSeeds:      entry.item.TorrentNumSeeds,
+		NumPeers:      entry.item.TorrentNumPeers,
+		InsertedAt:    entry.insertedAt,
+		UpdatedAt:     entry.item.UpdatedAt,
 	}
 }
 
@@ -1599,24 +1194,6 @@ func humanizeProvider(slug string) string {
 		return "Starck Filmes"
 	case "lapumia":
 		return "Lapumia"
-	case "vaca-torrent":
-		return "Vaca Torrent"
-	case "filme-torrent":
-		return "Filme Torrent"
-	case "torrent-indexer":
-		return "Torrent Indexer"
-	case "nyaa":
-		return "Nyaa (Animes)"
-	case "eztv":
-		return "EZTV"
-	case "yts":
-		return "YTS"
-	case "apibay":
-		return "APIBay"
-	case "dfindexer":
-		return "DFIndexer"
-	case "torrentclaw":
-		return "TorrentClaw"
 	}
 	parts := strings.FieldsFunc(clean, func(r rune) bool {
 		return r == '-' || r == '_'

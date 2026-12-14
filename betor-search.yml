@@ -55,9 +55,6 @@ search:
       case:
         movie: 2000
         tv: 5000
-    title_normalized:
-      selector: normalized_title
-      optional: true
     title_name:
       selector: torrent_name
       optional: true
@@ -78,7 +75,7 @@ search:
         - name: replace
           args: ["en", "english"]
     title:
-      text: "{{ if .Result.title_normalized }}{{ .Result.title_normalized }}{{ else }}{{ or .Result.title_name (or .Result.title_dn .Result.title_xt) }}{{ if .Result.title_languages }} [{{ .Result.title_languages }}]{{ end }}{{ end }}"
+      text: "{{ or .Result.title_name (or .Result.title_dn .Result.title_xt) }}{{ if .Result.title_languages }} [{{ .Result.title_languages }}]{{ else }}{{ end }}"
     details:
       selector: provider_url
     download:

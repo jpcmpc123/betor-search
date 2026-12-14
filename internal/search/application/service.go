@@ -48,7 +48,6 @@ type Item struct {
 	MagnetXT        string    `json:"magnet_xt"`
 	MagnetDN        string    `json:"magnet_dn,omitempty"`
 	TorrentName     string    `json:"torrent_name,omitempty"`
-	NormalizedTitle string    `json:"normalized_title,omitempty"`
 	TorrentNumPeers int       `json:"torrent_num_peers,omitempty"`
 	TorrentNumSeeds int       `json:"torrent_num_seeds,omitempty"`
 	TorrentFiles    []string  `json:"torrent_files,omitempty"`
@@ -73,7 +72,6 @@ func (i *Item) UnmarshalJSON(data []byte) error {
 		MagnetXT        string          `json:"magnet_xt"`
 		MagnetDN        string          `json:"magnet_dn"`
 		TorrentName     string          `json:"torrent_name"`
-		NormalizedTitle string          `json:"normalized_title"`
 		TorrentNumPeers int             `json:"torrent_num_peers"`
 		TorrentNumSeeds int             `json:"torrent_num_seeds"`
 		TorrentFiles    []string        `json:"torrent_files"`
@@ -101,7 +99,6 @@ func (i *Item) UnmarshalJSON(data []byte) error {
 	i.MagnetXT = aux.MagnetXT
 	i.MagnetDN = aux.MagnetDN
 	i.TorrentName = aux.TorrentName
-	i.NormalizedTitle = aux.NormalizedTitle
 	i.TorrentNumPeers = aux.TorrentNumPeers
 	i.TorrentNumSeeds = aux.TorrentNumSeeds
 	i.TorrentFiles = aux.TorrentFiles
@@ -154,7 +151,6 @@ type SearchFilter struct {
 	Episode  []int
 	Page     int
 	Size     int
-	Format   string
 }
 
 type CatalogMetadata struct {
@@ -280,22 +276,7 @@ func (s Service) Search(query string, filter SearchFilter) (SearchResult, error)
 		end = len(matches)
 	}
 
-	outItems := make([]Item, 0, end-start)
-	for _, item := range matches[start:end] {
-		rawName := strings.TrimSpace(item.TorrentName)
-		if rawName == "" {
-			rawName = strings.TrimSpace(item.MagnetDN)
-		}
-		if item.NormalizedTitle == "" && rawName != "" {
-			item.NormalizedTitle = NormalizeReleaseTitle(rawName, item.ItemType, item.Languages, item.Seasons, item.Episodes)
-		}
-		if strings.EqualFold(strings.TrimSpace(filter.Format), "arr") && item.NormalizedTitle != "" {
-			item.TorrentName = item.NormalizedTitle
-		}
-		outItems = append(outItems, item)
-	}
-
-	result := SearchResult{Items: outItems, Total: len(matches), Page: filter.Page, Size: filter.Size, Catalog: s.CatalogMetadata()}
+	result := SearchResult{Items: matches[start:end], Total: len(matches), Page: filter.Page, Size: filter.Size, Catalog: s.CatalogMetadata()}
 	debugLogf("search result page=%d size=%d total=%d catalog_items_total=%d catalog_generated_at=%s", filter.Page, filter.Size, len(matches), result.Catalog.ItemsTotal, result.Catalog.GeneratedAt.Format(time.RFC3339Nano))
 	return result, nil
 }
@@ -847,9 +828,6 @@ func (s Service) ParseHTTPQuery(query string) SearchFilter {
 	}
 	if values["q"] != "" {
 		filter.Q = values["q"]
-	}
-	if values["format"] != "" {
-		filter.Format = values["format"]
 	}
 	return filter
 }

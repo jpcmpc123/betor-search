@@ -49,9 +49,6 @@ jobs:
           TMDB_READ_ACCESS_TOKEN: ${{ secrets.TMDB_READ_ACCESS_TOKEN }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           TMDB_LANGUAGE: pt-BR
-          TORRENT_INDEXER_URL: ${{ vars.TORRENT_INDEXER_URL || 'https://torrent-indexer.darklyn.org' }}
-          NYAA_ENABLED: 'true'
-          DFINDEXER_URL: ${{ vars.DFINDEXER_URL || '' }}
         run: node src/build-pages.mjs --out dist-pages --cache .cache/tmdb-cache.json
 
       - name: Setup Pages

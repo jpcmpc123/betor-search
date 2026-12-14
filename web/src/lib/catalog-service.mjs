@@ -5,8 +5,6 @@ import {
   cleanFallbackTitle,
   collectItemSeasons,
   extractDNFromMagnet,
-  extractImdbId,
-  extractInfoHash,
   extractQualityTags,
   humanizeProvider,
   inferMediaType,
@@ -16,12 +14,6 @@ import {
   resolveSizeBytes,
   toImageSize,
 } from './catalog-utils.mjs';
-import {
-  DEFAULT_TORRENT_INDEXER_URL,
-  createTorrentIndexerClient,
-} from './torrent-indexer.mjs';
-import { normalizeReleaseTitle } from './release-normalizer.mjs';
-import { createExtraProvidersClient } from './providers/international.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -99,75 +91,6 @@ function parsePositiveInt(raw, fallback) {
   return n;
 }
 
-function indexSingleRawItem(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const displayName = String(
-    raw.torrent_name || raw.magnet_dn || extractDNFromMagnet(raw.magnet_uri) || ''
-  ).trim();
-  const mediaType = inferMediaType(raw, displayName);
-  const providerSlug = String(raw.provider_slug || '').trim();
-  const providerLabel = humanizeProvider(providerSlug);
-  const fallbackTitle = cleanFallbackTitle(displayName) || displayName;
-  const tmdbID = String(raw.tmdb_id || '').trim();
-  const imdbID = extractImdbId(raw.imdb_id) || String(raw.imdb_id || '').trim();
-  const tmdbKey =
-    tmdbID && (mediaType === 'movie' || mediaType === 'tv') ? `${mediaType}:${tmdbID}` : '';
-  const seasons = collectItemSeasons(raw, mediaType, displayName);
-  const episodes = Array.isArray(raw.episodes) ? raw.episodes : [];
-  const languages = Array.isArray(raw.languages)
-    ? raw.languages.map((l) => String(l || '').trim()).filter(Boolean)
-    : [];
-
-  const insertedIso = normalizeTimestamp(raw.inserted_at) || normalizeTimestamp(raw.updated_at);
-  const updatedIso = normalizeTimestamp(raw.updated_at);
-  const sortTs = Date.parse(insertedIso) || 0;
-  const magnetURI = String(raw.magnet_uri || '');
-  const magnetXT = String(raw.magnet_xt || '');
-  const infoHash = extractInfoHash(magnetURI, magnetXT || raw._info_hash);
-
-  let urlPathHint = '';
-  const providerURL = String(raw.provider_url || '').trim();
-  if (raw.source === 'torrent-indexer' && providerURL) {
-    try {
-      urlPathHint = new URL(providerURL).pathname;
-    } catch {
-      urlPathHint = '';
-    }
-  }
-
-  const rawOrig = String(raw._raw_original_title || raw._original_title || '').trim();
-  const searchSource = `${displayName} ${rawOrig} ${fallbackTitle} ${urlPathHint} ${providerSlug} ${providerLabel} ${imdbID} ${tmdbID}`;
-
-  return {
-    raw,
-    id: String(raw.id || ''),
-    mediaType,
-    tmdbID,
-    tmdbKey,
-    imdbID,
-    displayName,
-    fallbackTitle,
-    normalizedSearch: normalizeSearchText(searchSource),
-    providerSlug,
-    providerLabel,
-    providerURL: String(raw.provider_url || '').trim(),
-    magnetURI,
-    magnetXT,
-    infoHash,
-    source: String(raw.source || 'betor'),
-    languages,
-    seasons,
-    episodes,
-    sizeBytes: resolveSizeBytes(raw),
-    qualityTags: extractQualityTags(displayName),
-    numSeeds: Number(raw.torrent_num_seeds || 0),
-    numPeers: Number(raw.torrent_num_peers || 0),
-    insertedAt: insertedIso,
-    updatedAt: updatedIso,
-    sortTs,
-  };
-}
-
 function buildCatalogIndex(rawItems, metadata = {}) {
   const indexed = [];
   let totalMovies = 0;
@@ -175,15 +98,62 @@ function buildCatalogIndex(rawItems, metadata = {}) {
   const providerCounts = new Map();
 
   for (const raw of rawItems) {
-    const entry = indexSingleRawItem(raw);
-    if (!entry) continue;
-    if (entry.mediaType === 'movie') totalMovies++;
-    else if (entry.mediaType === 'tv') totalSeries++;
+    if (!raw || typeof raw !== 'object') continue;
+    const displayName = String(
+      raw.torrent_name || raw.magnet_dn || extractDNFromMagnet(raw.magnet_uri) || ''
+    ).trim();
+    const mediaType = inferMediaType(raw, displayName);
+    if (mediaType === 'movie') totalMovies++;
+    else if (mediaType === 'tv') totalSeries++;
 
-    if (entry.providerSlug) {
-      providerCounts.set(entry.providerSlug, (providerCounts.get(entry.providerSlug) || 0) + 1);
+    const providerSlug = String(raw.provider_slug || '').trim();
+    if (providerSlug) {
+      providerCounts.set(providerSlug, (providerCounts.get(providerSlug) || 0) + 1);
     }
-    indexed.push(entry);
+    const providerLabel = humanizeProvider(providerSlug);
+    const fallbackTitle = cleanFallbackTitle(displayName) || displayName;
+    const tmdbID = String(raw.tmdb_id || '').trim();
+    const imdbID = String(raw.imdb_id || '').trim();
+    const tmdbKey =
+      tmdbID && (mediaType === 'movie' || mediaType === 'tv') ? `${mediaType}:${tmdbID}` : '';
+    const seasons = collectItemSeasons(raw, mediaType, displayName);
+    const episodes = Array.isArray(raw.episodes) ? raw.episodes : [];
+    const languages = Array.isArray(raw.languages)
+      ? raw.languages.map((l) => String(l || '').trim()).filter(Boolean)
+      : [];
+
+    const insertedIso = normalizeTimestamp(raw.inserted_at) || normalizeTimestamp(raw.updated_at);
+    const updatedIso = normalizeTimestamp(raw.updated_at);
+    const sortTs = Date.parse(insertedIso) || 0;
+
+    const searchSource = `${displayName} ${fallbackTitle} ${providerSlug} ${providerLabel} ${imdbID} ${tmdbID}`;
+
+    indexed.push({
+      raw,
+      id: String(raw.id || ''),
+      mediaType,
+      tmdbID,
+      tmdbKey,
+      imdbID,
+      displayName,
+      fallbackTitle,
+      normalizedSearch: normalizeSearchText(searchSource),
+      providerSlug,
+      providerLabel,
+      providerURL: String(raw.provider_url || '').trim(),
+      magnetURI: String(raw.magnet_uri || ''),
+      magnetXT: String(raw.magnet_xt || ''),
+      languages,
+      seasons,
+      episodes,
+      sizeBytes: resolveSizeBytes(raw),
+      qualityTags: extractQualityTags(displayName),
+      numSeeds: Number(raw.torrent_num_seeds || 0),
+      numPeers: Number(raw.torrent_num_peers || 0),
+      insertedAt: insertedIso,
+      updatedAt: updatedIso,
+      sortTs,
+    });
   }
 
   indexed.sort((a, b) => {
@@ -288,79 +258,6 @@ function buildCatalogIndex(rawItems, metadata = {}) {
     totalMovies,
     totalSeries,
   };
-}
-
-function mergeLiveEntries(baseEntries, liveRawItems, filterFn, currentIndex) {
-  if (!Array.isArray(liveRawItems) || liveRawItems.length === 0) {
-    return baseEntries;
-  }
-
-  const merged = baseEntries.map((entry) => ({ ...entry }));
-  const keyToIdx = new Map();
-  for (let i = 0; i < merged.length; i++) {
-    const k = merged[i].infoHash
-      ? `btih:${merged[i].infoHash}`
-      : merged[i].magnetURI
-        ? `magnet:${merged[i].magnetURI}`
-        : '';
-    if (k && !keyToIdx.has(k)) {
-      keyToIdx.set(k, i);
-    }
-  }
-
-  const extra = [];
-  for (const raw of liveRawItems) {
-    let prepared = raw;
-    const imdb = extractImdbId(raw.imdb_id);
-    if (!prepared.tmdb_id && imdb && currentIndex?.byIMDB) {
-      const hitIndices = currentIndex.byIMDB.get(imdb);
-      if (hitIndices && hitIndices.length > 0) {
-        const linkedEntry = currentIndex.sortedItems[hitIndices[0]];
-        if (linkedEntry?.tmdbID) {
-          prepared = {
-            ...raw,
-            tmdb_id: linkedEntry.tmdbID,
-            item_type: linkedEntry.mediaType || raw.item_type,
-          };
-        }
-      }
-    }
-
-    const entry = indexSingleRawItem(prepared);
-    if (!entry) continue;
-    const key = entry.infoHash
-      ? `btih:${entry.infoHash}`
-      : entry.magnetURI
-        ? `magnet:${entry.magnetURI}`
-        : '';
-
-    if (key && keyToIdx.has(key)) {
-      const existing = merged[keyToIdx.get(key)];
-      if (!(existing.sizeBytes > 0) && entry.sizeBytes > 0) existing.sizeBytes = entry.sizeBytes;
-      if (!(existing.numSeeds > 0) && entry.numSeeds > 0) existing.numSeeds = entry.numSeeds;
-      if (!(existing.numPeers > 0) && entry.numPeers > 0) existing.numPeers = entry.numPeers;
-      if (!existing.imdbID && entry.imdbID) existing.imdbID = entry.imdbID;
-      continue;
-    }
-
-    if (filterFn && !filterFn(entry)) {
-      continue;
-    }
-
-    if (key) {
-      keyToIdx.set(key, merged.length + extra.length);
-    }
-    extra.push(entry);
-  }
-
-  if (extra.length === 0) return merged;
-  const combined = [...merged, ...extra];
-  combined.sort((a, b) => {
-    if (b.sortTs !== a.sortTs) return b.sortTs - a.sortTs;
-    if (b.numSeeds !== a.numSeeds) return b.numSeeds - a.numSeeds;
-    return b.id.localeCompare(a.id);
-  });
-  return combined;
 }
 
 function findTorrentIndicesForTitle(index, { mediaType, tmdbID, imdbID, title, originalTitle, year }) {
@@ -481,37 +378,9 @@ function buildTitleFromTMDBHit(hit, index) {
   };
 }
 
-function hasBrazilianLanguage(entry) {
-  const langs = Array.isArray(entry?.languages) ? entry.languages : [];
-  for (const l of langs) {
-    const lower = String(l || '').toLowerCase();
-    if (lower.includes('pt-br') || lower === 'pt' || lower.includes('portug') || lower.includes('dual')) {
-      return true;
-    }
-  }
-  const name = String(entry?.displayName || '').toLowerCase();
-  return /\b(dual[\s._-]*audio|dublado|pt[\s._-]?br|legendado)\b/.test(name);
-}
-
-function compareTitleEntries(a, b) {
-  const aBr = hasBrazilianLanguage(a) ? 1 : 0;
-  const bBr = hasBrazilianLanguage(b) ? 1 : 0;
-  if (aBr !== bBr) return bBr - aBr;
-  const aSeeds = Number(a?.numSeeds || 0);
-  const bSeeds = Number(b?.numSeeds || 0);
-  if (aSeeds !== bSeeds) return bSeeds - aSeeds;
-  return Number(b?.sortTs || 0) - Number(a?.sortTs || 0);
-}
-
 function buildEnrichedTorrent(entry, tmdbMap) {
   const summary = entry.tmdbKey ? tmdbMap?.get(entry.tmdbKey) : null;
   const title = (summary?.title && summary.title.trim()) || entry.fallbackTitle;
-  const normalizedTitle = normalizeReleaseTitle(entry.displayName || title, {
-    itemType: entry.mediaType,
-    languages: entry.languages,
-    seasons: entry.seasons,
-    episodes: entry.episodes,
-  });
   return {
     id: entry.id,
     item_type: entry.mediaType,
@@ -521,7 +390,6 @@ function buildEnrichedTorrent(entry, tmdbMap) {
     poster_url: toImageSize(summary?.poster_url || '', 'w185'),
     year: summary?.year || '',
     release_name: entry.displayName,
-    normalized_title: normalizedTitle,
     provider_slug: entry.providerSlug,
     provider_label: entry.providerLabel,
     provider_url: entry.providerURL,
@@ -534,7 +402,6 @@ function buildEnrichedTorrent(entry, tmdbMap) {
     quality_tags: [...entry.qualityTags],
     num_seeds: entry.numSeeds,
     num_peers: entry.numPeers,
-    source: entry.source || 'betor',
     inserted_at: entry.insertedAt,
     updated_at: entry.updatedAt,
   };
@@ -640,35 +507,6 @@ export function createCatalogService(options = {}) {
     discover: async () => ({ items: [], page: 1, total_pages: 1, total_results: 0 }),
     getGenres: async () => [],
   };
-
-  const hasExplicitTorrentIndexerOption =
-    options.torrentIndexer !== undefined ||
-    options.torrentIndexerUrl !== undefined ||
-    options.torrentIndexerEnabled !== undefined;
-  const hasExplicitExtraProvidersOption =
-    options.extraProviders !== undefined ||
-    options.extraProvidersEnabled !== undefined;
-  const hasInitialFixture = Array.isArray(options.initialItems);
-  const torrentIndexer =
-    options.torrentIndexer ||
-    createTorrentIndexerClient({
-      baseUrl: options.torrentIndexerUrl ?? process.env.TORRENT_INDEXER_URL ?? DEFAULT_TORRENT_INDEXER_URL,
-      enabled: hasInitialFixture && !hasExplicitTorrentIndexerOption ? false : options.torrentIndexerEnabled,
-      timeoutMs: options.torrentIndexerTimeoutMs,
-    });
-  const extraProviders =
-    options.extraProviders ||
-    createExtraProvidersClient({
-      enabled: hasInitialFixture && !hasExplicitExtraProvidersOption ? false : options.extraProvidersEnabled,
-      nyaaEnabled: options.nyaaEnabled,
-      eztvEnabled: options.eztvEnabled,
-      ytsEnabled: options.ytsEnabled,
-      apibayEnabled: options.apibayEnabled,
-      dfindexerUrl: options.dfindexerUrl,
-      dfindexerScrapers: options.dfindexerScrapers,
-      dfindexerUseFlareSolverr: options.dfindexerUseFlareSolverr,
-      timeoutMs: options.extraProvidersTimeoutMs,
-    });
 
   const startedAt = new Date().toISOString();
   let index = buildCatalogIndex([], { items_total: 0, generated_at: startedAt });
@@ -776,24 +614,12 @@ export function createCatalogService(options = {}) {
     const itemType = String(searchParams.get('item_type') || '').trim().toLowerCase();
     const imdbID = String(searchParams.get('imdb_id') || '').trim().toLowerCase();
     const tmdbID = String(searchParams.get('tmdb_id') || '').trim();
-    const format = String(searchParams.get('format') || '').trim().toLowerCase();
     const seasons = parseIntList(searchParams.get('season'));
     const episodes = parseIntList(searchParams.get('episode'));
     const page = parsePositiveInt(searchParams.get('page'), 1);
     const size = Math.min(100, parsePositiveInt(searchParams.get('size'), 50));
 
-    const normQueryTokens = normalizeSearchText(q).split(' ').filter(Boolean);
-    const exactId = classifyQueryIdentifier(q);
-    const liveTiPromise =
-      (q || imdbID) && torrentIndexer.enabled()
-        ? torrentIndexer.search(imdbID || q, { limit: 100 })
-        : Promise.resolve([]);
-    const liveExtraPromise =
-      (q || imdbID) && extraProviders.enabled()
-        ? extraProviders.search({ query: imdbID || q, mediaType: itemType, limit: 80 })
-        : Promise.resolve([]);
-
-    const baseMatched = [];
+    const matched = [];
     for (const entry of index.sortedItems) {
       const raw = entry.raw;
       if (q) {
@@ -808,56 +634,17 @@ export function createCatalogService(options = {}) {
         const ok = entry.episodes.some((ep) => episodes.includes(Number(ep?.episode || 0)));
         if (!ok) continue;
       }
-      baseMatched.push(entry);
-    }
-
-    const [tiRawItems, extraRawItems] = await Promise.all([liveTiPromise, liveExtraPromise]);
-    const liveRawItems = [...tiRawItems, ...extraRawItems];
-    const mergedEntries = mergeLiveEntries(
-      baseMatched,
-      liveRawItems,
-      (entry) => {
-        if (imdbID && entry.imdbID.toLowerCase() !== imdbID) return false;
-        if (tmdbID && entry.tmdbID !== tmdbID) return false;
-        if (itemType && entry.mediaType !== itemType) return false;
-        if (seasons.length > 0 && !seasons.some((s) => entry.seasons.includes(s))) return false;
-        if (episodes.length > 0) {
-          const ok = entry.episodes.some((ep) => episodes.includes(Number(ep?.episode || 0)));
-          if (!ok) return false;
-        }
-        if (normQueryTokens.length > 0 && !entryMatchesQuery(entry, normQueryTokens, exactId)) {
-          return false;
-        }
-        return true;
-      },
-      index
-    );
-
-    const start = (page - 1) * size;
-    const slice = start < mergedEntries.length ? mergedEntries.slice(start, start + size) : [];
-    const items = slice.map((entry) => {
-      const normalizedTitle = normalizeReleaseTitle(entry.raw.torrent_name || entry.displayName, {
-        itemType: entry.mediaType,
-        languages: entry.languages,
-        seasons: entry.seasons,
-        episodes: entry.episodes,
-      });
-      return {
-        ...entry.raw,
-        ...(format === 'arr' && normalizedTitle ? { torrent_name: normalizedTitle } : {}),
-        ...(normalizedTitle ? { normalized_title: normalizedTitle } : {}),
-        ...(entry.sizeBytes > 0 ? { torrent_size: entry.sizeBytes } : {}),
-        ...(entry.numSeeds > 0 ? { torrent_num_seeds: entry.numSeeds } : {}),
-        ...(entry.numPeers > 0 ? { torrent_num_peers: entry.numPeers } : {}),
-        ...(entry.imdbID ? { imdb_id: entry.imdbID } : {}),
+      matched.push({
+        ...raw,
         inserted_at: entry.insertedAt,
         ...(entry.updatedAt ? { updated_at: entry.updatedAt } : {}),
-      };
-    });
+      });
+    }
 
+    const start = (page - 1) * size;
     return {
-      items,
-      total: mergedEntries.length,
+      items: start < matched.length ? matched.slice(start, start + size) : [],
+      total: matched.length,
       page,
       size,
       _catalog: {
@@ -946,8 +733,6 @@ export function createCatalogService(options = {}) {
         total_series: index.totalSeries,
         unique_titles: index.uniqueAll.length,
         tmdb_enabled: tmdb.enabled(),
-        torrent_indexer_enabled: torrentIndexer.enabled(),
-        extra_providers: extraProviders.status(),
         catalog_generated_at: index.generatedAt,
         catalog_status: status,
       },
@@ -1088,16 +873,7 @@ export function createCatalogService(options = {}) {
     const tokens = normalizeSearchText(q).split(' ').filter(Boolean);
     const exactId = classifyQueryIdentifier(q);
 
-    const liveTiPromise =
-      (q.length >= 2 || imdbID) && torrentIndexer.enabled()
-        ? torrentIndexer.search(imdbID || q, { limit: 100 })
-        : Promise.resolve([]);
-    const liveExtraPromise =
-      (q.length >= 2 || imdbID) && extraProviders.enabled()
-        ? extraProviders.search({ query: imdbID || q, mediaType: itemType, limit: 80 })
-        : Promise.resolve([]);
-
-    const entryFilter = (entry) => {
+    const matched = index.sortedItems.filter((entry) => {
       if (itemType && entry.mediaType !== itemType) return false;
       if (provider && entry.providerSlug.toLowerCase() !== provider) return false;
       if (language && !matchesLanguageList(entry.languages, language)) return false;
@@ -1106,11 +882,7 @@ export function createCatalogService(options = {}) {
       if (imdbID && entry.imdbID.toLowerCase() !== imdbID) return false;
       if (tokens.length > 0 && !entryMatchesQuery(entry, tokens, exactId)) return false;
       return true;
-    };
-
-    const baseMatched = index.sortedItems.filter(entryFilter);
-    const [tiRawItems, extraRawItems] = await Promise.all([liveTiPromise, liveExtraPromise]);
-    const matched = mergeLiveEntries(baseMatched, [...tiRawItems, ...extraRawItems], entryFilter, index);
+    });
 
     const total = matched.length;
     const start = (page - 1) * size;
@@ -1144,21 +916,11 @@ export function createCatalogService(options = {}) {
     const tokens = normalizeSearchText(q).split(' ').filter(Boolean);
     const exactId = classifyQueryIdentifier(q);
 
-    const liveTiPromise =
-      q.length >= 2 && size > 6 && torrentIndexer.enabled()
-        ? torrentIndexer.search(q, { limit: 60 })
-        : Promise.resolve([]);
-    const liveExtraPromise =
-      q.length >= 2 && size > 6 && extraProviders.enabled()
-        ? extraProviders.search({ query: q, mediaType: itemType, limit: 60 })
-        : Promise.resolve([]);
-
     let tmdbHits = [];
     let tmdbTotalResults = 0;
     let tmdbTotalPages = 1;
     const tmdbRank = new Map();
-    const tmdbPromise = (async () => {
-      if (!q || !tmdb.enabled()) return;
+    if (q && tmdb.enabled()) {
       if (typeof tmdb.searchPaged === 'function') {
         const paged = await tmdb.searchPaged(q, itemType, page);
         tmdbHits = paged.items || [];
@@ -1172,12 +934,9 @@ export function createCatalogService(options = {}) {
         const key = `${hit.media_type}:${hit.tmdb_id}`;
         if (!tmdbRank.has(key)) tmdbRank.set(key, rank);
       });
-    })();
+    }
 
-    const [tiRawItems, extraRawItems] = await Promise.all([liveTiPromise, liveExtraPromise, tmdbPromise]);
-    const liveRawItems = [...tiRawItems, ...extraRawItems];
-
-    const baseMatchedItems = [];
+    const matchedItems = [];
     const matchedGroupKeys = new Set();
 
     for (const entry of index.sortedItems) {
@@ -1195,38 +954,8 @@ export function createCatalogService(options = {}) {
       }
       if (!isMatch) continue;
 
-      baseMatchedItems.push(entry);
+      matchedItems.push(entry);
       if (entry.tmdbKey) matchedGroupKeys.add(entry.tmdbKey);
-    }
-
-    const baseCount = baseMatchedItems.length;
-    const matchedItems = mergeLiveEntries(
-      baseMatchedItems,
-      liveRawItems,
-      (entry) => {
-        if (itemType && entry.mediaType !== itemType) return false;
-        if (provider && entry.providerSlug.toLowerCase() !== provider) return false;
-        if (language && !matchesLanguageList(entry.languages, language)) return false;
-        if (tokens.length === 0) return true;
-        if (entry.tmdbKey && tmdbRank.has(entry.tmdbKey)) return true;
-        return entryMatchesQuery(entry, tokens, exactId);
-      },
-      index
-    );
-
-    const extraByTmdbKey = new Map();
-    const extraByImdb = new Map();
-    for (const entry of matchedItems) {
-      if (entry.source !== 'betor') {
-        if (entry.tmdbKey) {
-          matchedGroupKeys.add(entry.tmdbKey);
-          extraByTmdbKey.set(entry.tmdbKey, (extraByTmdbKey.get(entry.tmdbKey) || 0) + 1);
-        }
-        if (entry.imdbID) {
-          const im = entry.imdbID.toLowerCase();
-          extraByImdb.set(im, (extraByImdb.get(im) || 0) + 1);
-        }
-      }
     }
 
     const rankedGroups = [];
@@ -1249,17 +978,6 @@ export function createCatalogService(options = {}) {
 
     const hasBetorOnlyFilter = Boolean(provider || language || sourceFilter === 'torrents');
 
-    const boostTitleCount = (titleObj) => {
-      const key = `${titleObj.item_type}:${titleObj.tmdb_id}`;
-      const extraT = extraByTmdbKey.get(key) || 0;
-      const extraI = titleObj.imdb_id ? (extraByImdb.get(titleObj.imdb_id.toLowerCase()) || 0) : 0;
-      const boost = Math.max(extraT, extraI);
-      if (boost > 0) {
-        return { ...titleObj, torrent_count: (titleObj.torrent_count || 0) + boost };
-      }
-      return titleObj;
-    };
-
     // Merge TMDB full catalog hits + BeTor matched titles so EVERY movie & series is directly searchable!
     const unifiedTitles = [];
     const seenTitleKeys = new Set();
@@ -1270,7 +988,7 @@ export function createCatalogService(options = {}) {
         const key = `${hit.media_type}:${hit.tmdb_id}`;
         if (seenTitleKeys.has(key)) continue;
         seenTitleKeys.add(key);
-        unifiedTitles.push(boostTitleCount(buildTitleFromTMDBHit(hit, index)));
+        unifiedTitles.push(buildTitleFromTMDBHit(hit, index));
       }
     }
 
@@ -1290,7 +1008,7 @@ export function createCatalogService(options = {}) {
     const tmdbMap = await tmdb.getBatchDetails(refs);
 
     for (const g of remainingBetorGroups) {
-      const built = boostTitleCount(buildCatalogTitle(g, tmdbMap, { cardSize: true }));
+      const built = buildCatalogTitle(g, tmdbMap, { cardSize: true });
       if (isReleasedTitle(built)) {
         unifiedTitles.push(built);
       }
@@ -1318,7 +1036,7 @@ export function createCatalogService(options = {}) {
 
     const totalTitles = hasBetorOnlyFilter
       ? rankedGroups.length
-      : Math.max(unifiedTitles.length, rankedGroups.length, baseCount > 0 ? rankedGroups.length : 0);
+      : Math.max(unifiedTitles.length, rankedGroups.length);
 
     return {
       query: q,
@@ -1375,36 +1093,6 @@ export function createCatalogService(options = {}) {
     if (summary) tmdbMap.set(key, summary);
 
     const grp = index.groupByKey.get(key);
-    const baseEntries = indices.map((i) => index.sortedItems[i]);
-
-    let liveTitleRaw = [];
-    const lookupImdb = summary?.imdb_id || grp?.imdbID || '';
-    const lookupTitle = summary?.title || grp?.fallbackTitle || '';
-    const lookupOrig = summary?.original_title || '';
-    const lookupYear = summary?.year || '';
-    if (lookupImdb || lookupTitle) {
-      const titleQuery = {
-        mediaType: normType,
-        imdbID: lookupImdb,
-        title: lookupTitle,
-        originalTitle: lookupOrig,
-        year: lookupYear,
-        limit: 60,
-      };
-      const [tiMatches, extraMatches] = await Promise.all([
-        torrentIndexer.enabled() ? torrentIndexer.searchForTitle(titleQuery) : Promise.resolve([]),
-        extraProviders.enabled() ? extraProviders.searchForTitle(titleQuery) : Promise.resolve([]),
-      ]);
-      liveTitleRaw = [...tiMatches, ...extraMatches].map((item) => ({
-        ...item,
-        tmdb_id: cleanID,
-        item_type: normType,
-      }));
-    }
-
-    const mergedEntries = mergeLiveEntries(baseEntries, liveTitleRaw, null, index);
-    mergedEntries.sort(compareTitleEntries);
-
     const baseTitle = grp
       ? buildCatalogTitle(grp, tmdbMap, { cardSize: false })
       : {
@@ -1424,12 +1112,12 @@ export function createCatalogService(options = {}) {
           tagline: summary?.tagline || '',
           number_of_seasons: Number(summary?.number_of_seasons || 0),
           number_of_episodes: Number(summary?.number_of_episodes || 0),
-          torrent_count: mergedEntries.length,
+          torrent_count: indices.length,
         };
 
     const catalogTitle = {
       ...baseTitle,
-      torrent_count: mergedEntries.length,
+      torrent_count: indices.length,
       status: summary?.status || '',
       vote_count: Number(summary?.vote_count || 0),
       directors: Array.isArray(summary?.directors) ? summary.directors : [],
@@ -1448,7 +1136,8 @@ export function createCatalogService(options = {}) {
     const seasonSet = new Set();
     const langSet = new Set();
     const provSet = new Set();
-    const torrents = mergedEntries.map((entry) => {
+    const torrents = indices.map((i) => {
+      const entry = index.sortedItems[i];
       for (const s of entry.seasons) seasonSet.add(s);
       for (const l of entry.languages) langSet.add(l);
       if (entry.providerSlug) provSet.add(entry.providerSlug);
