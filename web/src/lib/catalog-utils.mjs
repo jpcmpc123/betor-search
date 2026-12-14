@@ -1,13 +1,32 @@
 export const POSTER_BASE_URL = 'https://image.tmdb.org/t/p/w500';
+export const POSTER_CARD_BASE_URL = 'https://image.tmdb.org/t/p/w342';
+export const POSTER_THUMB_BASE_URL = 'https://image.tmdb.org/t/p/w185';
 export const BACKDROP_BASE_URL = 'https://image.tmdb.org/t/p/w1280';
+export const PROFILE_BASE_URL = 'https://image.tmdb.org/t/p/w185';
+export const LOGO_BASE_URL = 'https://image.tmdb.org/t/p/w92';
 
 export function normalizeMediaType(mediaType) {
   const clean = String(mediaType ?? '').trim().toLowerCase();
   if (clean === 'movie' || clean === 'movies' || clean === 'filme' || clean === 'filmes') {
     return 'movie';
   }
-  if (clean === 'tv' || clean === 'series' || clean === 'serie' || clean === 'séries' || clean === 'série') {
+  if (clean === 'tv' || clean === 'series' || clean === 'serie' || clean === 'séries' || clean === 'série' || clean === 'anime' || clean === 'show') {
     return 'tv';
+  }
+  return '';
+}
+
+export function inferMediaType(raw, displayName = '') {
+  const direct = normalizeMediaType(raw?.item_type);
+  if (direct) return direct;
+  if (Array.isArray(raw?.seasons) && raw.seasons.length > 0) return 'tv';
+  if (Array.isArray(raw?.episodes) && raw.episodes.length > 0) return 'tv';
+  const name = String(displayName || raw?.torrent_name || raw?.magnet_dn || '');
+  if (/\bS\d{1,2}(?:E\d{1,3}|\b)|\b\d{1,2}ª\s*Temporada|\bTemporada\s*\d+|\bEpis[oó]dio\s*\d+/i.test(name)) {
+    return 'tv';
+  }
+  if (String(raw?.tmdb_id || '').trim()) {
+    return 'movie';
   }
   return '';
 }
@@ -23,9 +42,35 @@ export function buildImageUrl(prefix, imagePath) {
   return prefix + (trimmed.startsWith('/') ? trimmed : `/${trimmed}`);
 }
 
+export function toImageSize(url, size = 'w342') {
+  const s = String(url ?? '').trim();
+  if (!s) return '';
+  return s.replace(/^(https:\/\/image\.tmdb\.org\/t\/p\/)[^/]+(\/.*)$/, `$1${size}$2`);
+}
+
 export function extractYear(dateStr) {
   const s = String(dateStr ?? '').trim();
   return s.length >= 4 ? s.slice(0, 4) : '';
+}
+
+export function getTodayISODate(now = new Date()) {
+  return now.toISOString().slice(0, 10);
+}
+
+export function isReleasedDate(dateStr, now = new Date()) {
+  const s = String(dateStr ?? '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  return s <= getTodayISODate(now);
+}
+
+export function isUnreleasedStatus(status) {
+  const clean = String(status ?? '').trim().toLowerCase();
+  return (
+    clean === 'rumored' ||
+    clean === 'planned' ||
+    clean === 'in production' ||
+    clean === 'post production'
+  );
 }
 
 export function humanizeProvider(slug) {
@@ -121,24 +166,67 @@ export function extractQualityTags(name) {
   return tags;
 }
 
+const HTML_ENTITIES = {
+  aacute: 'á',
+  agrave: 'à',
+  acirc: 'â',
+  atilde: 'ã',
+  auml: 'ä',
+  eacute: 'é',
+  egrave: 'è',
+  ecirc: 'ê',
+  iacute: 'í',
+  oacute: 'ó',
+  ocirc: 'ô',
+  otilde: 'õ',
+  uacute: 'ú',
+  uuml: 'ü',
+  ccedil: 'ç',
+  ntilde: 'ñ',
+  amp: '&',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+};
+
+function decodeBasicEntities(input) {
+  return String(input || '')
+    .replace(/&#(\d+);/g, (_, num) => {
+      const code = Number(num);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&([a-z]+);/gi, (match, name) => {
+      const lower = name.toLowerCase();
+      if (!(lower in HTML_ENTITIES)) return match;
+      const ch = HTML_ENTITIES[lower];
+      return name[0] === name[0].toUpperCase() ? ch.toUpperCase() : ch;
+    });
+}
+
 export function cleanFallbackTitle(name) {
-  let s = String(name || '').trim();
+  let s = decodeBasicEntities(String(name || '').trim());
   if (!s) return '';
   s = s.replace(/\.(mkv|mp4|avi)$/i, '');
+  s = s.replace(/^(?:\[[^\]]*(?:acesse|www\.|\.(?:com|net|org|xyz|top|cc|tv|me|site|info))[^\]]*\][\s._-]*)+/i, '');
   s = s.replace(/^(?:[a-z0-9-]+\.(?:com|net|org|xyz|top|cc|tv|me|site|info)[\s._-]*)+/i, '');
-  s = s.replace(/^[ .-_]+/, '');
+  s = s.replace(/^[ ._-]+/, '');
   s = s.replace(
     /^(?:(?:WEB-DL|WEBRip|BluRay|CAMRip|1080P|2160P|720P|4K|MKV|MP4|5\.1|2\.0|DUAL|DUBLADO(?:-NAO-OFICIAL)?|DUAL-AUDIO|LEGENDADO|NACIONAL|EPISODIO-\d+)[\s._-]+)+/i,
     ''
   );
-  s = s.replace(/^[ .-_]+/, '');
+  s = s.replace(/^[ ._-]+/, '');
   const cut = s.search(
     /(?:\bS\d{1,2}(?:E\d{1,3}(?:-\d{1,3})?)?\b|\b(?:19|20)\d{2}\b|\b(?:2160p|1080p|720p|480p|4K|WEB-DL|WEBRip|BluRay|CAMRip|DUAL|DUBLADO|LEGENDADO|NACIONAL|x264|x265|HEVC|H264)\b)/i
   );
   if (cut > 2) s = s.slice(0, cut);
   s = s
     .replace(/[._]/g, ' ')
-    .replace(/^[\s\-–—]+|[\s\-–—]+$/g, '')
+    .replace(/[\s\-–—(\[]+$/, '')
+    .replace(/^[\s\-–—]+/, '')
     .replace(/\s+/g, ' ');
-  return s || String(name || '').trim();
+  return s || decodeBasicEntities(String(name || '').trim());
 }

@@ -1,15 +1,27 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import zlib from 'node:zlib';
+import crypto from 'node:crypto';
+import { promisify } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BACKDROP_BASE_URL,
+  LOGO_BASE_URL,
   POSTER_BASE_URL,
+  POSTER_CARD_BASE_URL,
+  PROFILE_BASE_URL,
   buildImageUrl,
   extractYear,
+  getTodayISODate,
   isNumericId,
+  isReleasedDate,
   normalizeMediaType,
 } from './lib/catalog-utils.mjs';
+import { createCatalogService } from './lib/catalog-service.mjs';
+
+const brotliCompressAsync = promisify(zlib.brotliCompress);
+const gzipAsync = promisify(zlib.gzip);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +30,8 @@ const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '../public');
 const DETAILS_TTL_MS = 6 * 60 * 60 * 1000;
 const NEGATIVE_TTL_MS = 15 * 60 * 1000;
 const SEARCH_TTL_MS = 10 * 60 * 1000;
+const DISCOVER_TTL_MS = 30 * 60 * 1000;
+const GENRES_TTL_MS = 24 * 60 * 60 * 1000;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -29,19 +43,67 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
 };
 
+function mapTMDBListEntry(entry, fallbackMediaType = '') {
+  const mediaType = fallbackMediaType || normalizeMediaType(entry?.media_type);
+  if (!mediaType || !entry?.id) return null;
+  const isTV = mediaType === 'tv';
+  const title = String(isTV ? (entry.name || entry.title || '') : (entry.title || entry.name || '')).trim();
+  const originalTitle = String(
+    isTV ? (entry.original_name || entry.original_title || '') : (entry.original_title || entry.original_name || '')
+  ).trim();
+  const releaseDate = String(
+    isTV ? (entry.first_air_date || entry.release_date || '') : (entry.release_date || entry.first_air_date || '')
+  ).trim();
+
+  return {
+    tmdb_id: String(entry.id),
+    media_type: mediaType,
+    item_type: mediaType,
+    title: title || originalTitle,
+    original_title: originalTitle,
+    overview: String(entry.overview || '').trim(),
+    poster_url: buildImageUrl(POSTER_CARD_BASE_URL, entry.poster_path),
+    backdrop_url: buildImageUrl(BACKDROP_BASE_URL, entry.backdrop_path),
+    release_date: releaseDate,
+    year: extractYear(releaseDate),
+    vote_average: Number(entry.vote_average || 0),
+  };
+}
+
 function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.themoviedb.org/3', language = 'pt-BR' } = {}) {
-  const cleanBase = String(baseUrl || 'https://api.themoviedb.org/3').replace(/\/+$/, '');
-  const cleanToken = String(readToken || '').trim();
-  const cleanKey = String(apiKey || '').trim();
-  const cleanLang = String(language || 'pt-BR').trim() || 'pt-BR';
+  let cleanBase = String(baseUrl || 'https://api.themoviedb.org/3').replace(/\/+$/, '');
+  let cleanToken = String(readToken || '').trim();
+  let cleanKey = String(apiKey || '').trim();
+  let cleanLang = String(language || 'pt-BR').trim() || 'pt-BR';
 
   const detailsCache = new Map();
   const detailsInflight = new Map();
   const searchCache = new Map();
   const searchInflight = new Map();
+  const listCache = new Map();
+  const listInflight = new Map();
+  const genresCache = new Map();
 
   function enabled() {
     return Boolean(cleanToken || cleanKey);
+  }
+
+  function configure(next = {}) {
+    const nextBase = next.baseUrl !== undefined ? String(next.baseUrl || 'https://api.themoviedb.org/3').replace(/\/+$/, '') : cleanBase;
+    const nextToken = next.readToken !== undefined ? String(next.readToken || '').trim() : cleanToken;
+    const nextKey = next.apiKey !== undefined ? String(next.apiKey || '').trim() : cleanKey;
+    const nextLang = next.language !== undefined ? (String(next.language || 'pt-BR').trim() || 'pt-BR') : cleanLang;
+    const changed = nextBase !== cleanBase || nextToken !== cleanToken || nextKey !== cleanKey || nextLang !== cleanLang;
+    cleanBase = nextBase;
+    cleanToken = nextToken;
+    cleanKey = nextKey;
+    cleanLang = nextLang;
+    if (changed) {
+      detailsCache.clear();
+      searchCache.clear();
+      listCache.clear();
+      genresCache.clear();
+    }
   }
 
   async function requestTMDB(endpointPath, params = {}) {
@@ -58,23 +120,23 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
       url.searchParams.set('api_key', cleanKey);
     }
 
-    const resp = await fetch(url, {
+    return fetch(url, {
       method: 'GET',
       headers,
       signal: AbortSignal.timeout(8000),
     });
-    return resp;
   }
 
-  async function getDetails(mediaType, tmdbID) {
+  async function getDetails(mediaType, tmdbID, { full = false } = {}) {
     if (!enabled()) return null;
     const normType = normalizeMediaType(mediaType);
     const cleanID = String(tmdbID ?? '').trim();
     if (!normType || !isNumericId(cleanID)) return null;
 
-    const key = `${normType}:${cleanID}`;
+    const key = `${normType}:${cleanID}:${full ? 'full' : 'lite'}`;
+    const fullKey = `${normType}:${cleanID}:full`;
     const now = Date.now();
-    const cached = detailsCache.get(key);
+    const cached = detailsCache.get(key) || (!full ? detailsCache.get(fullKey) : null);
     if (cached && cached.expiresAt > now) {
       if (cached.notFound) return null;
       return cached.value;
@@ -86,7 +148,11 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
 
     const promise = (async () => {
       try {
-        const resp = await requestTMDB(`/${normType}/${cleanID}`, { language: cleanLang });
+        const params = { language: cleanLang };
+        if (full) {
+          params.append_to_response = 'credits,recommendations,watch/providers,external_ids';
+        }
+        const resp = await requestTMDB(`/${normType}/${cleanID}`, params);
         if (resp.status === 404) {
           detailsCache.set(key, { notFound: true, expiresAt: Date.now() + NEGATIVE_TTL_MS });
           return null;
@@ -108,6 +174,8 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
           runtime = Number(payload.episode_run_time[0] || 0);
         }
 
+        const imdbId = String(payload.imdb_id || payload.external_ids?.imdb_id || '').trim();
+
         const summary = {
           tmdb_id: String(payload.id || cleanID),
           media_type: normType,
@@ -119,13 +187,91 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
           release_date: releaseDate,
           year: extractYear(releaseDate),
           vote_average: Number(payload.vote_average || 0),
+          vote_count: Number(payload.vote_count || 0),
           genres: Array.isArray(payload.genres) ? payload.genres.map((g) => String(g?.name || '').trim()).filter(Boolean) : [],
           runtime,
           tagline: String(payload.tagline || '').trim(),
-          imdb_id: String(payload.imdb_id || '').trim(),
+          status: String(payload.status || '').trim(),
+          imdb_id: imdbId,
           number_of_seasons: Number(payload.number_of_seasons || 0),
           number_of_episodes: Number(payload.number_of_episodes || 0),
         };
+
+        if (full) {
+          const castRaw = Array.isArray(payload.credits?.cast) ? payload.credits.cast : [];
+          summary.cast = castRaw.slice(0, 10).map((person) => ({
+            id: String(person.id || ''),
+            name: String(person.name || '').trim(),
+            character: String(person.character || '').trim(),
+            profile_url: buildImageUrl(PROFILE_BASE_URL, person.profile_path),
+          })).filter((p) => p.name);
+
+          const directors = [];
+          if (isTV && Array.isArray(payload.created_by)) {
+            for (const c of payload.created_by) {
+              if (c?.name && !directors.includes(c.name)) directors.push(c.name);
+            }
+          }
+          if (Array.isArray(payload.credits?.crew)) {
+            for (const member of payload.credits.crew) {
+              if ((member.job === 'Director' || member.job === 'Creator') && member.name && !directors.includes(member.name)) {
+                directors.push(member.name);
+              }
+            }
+          }
+          summary.directors = directors.slice(0, 4);
+
+          const recsRaw = Array.isArray(payload.recommendations?.results) ? payload.recommendations.results : [];
+          summary.recommendations = recsRaw
+            .map((r) => mapTMDBListEntry(r, r.media_type ? '' : normType))
+            .filter((r) => r && isReleasedDate(r.release_date))
+            .slice(0, 12);
+
+          const brProviders = payload['watch/providers']?.results?.BR || null;
+          if (brProviders) {
+            const seenProv = new Set();
+            const mapList = (list, kind) =>
+              (Array.isArray(list) ? list : [])
+                .map((p) => ({
+                  id: String(p.provider_id || ''),
+                  name: String(p.provider_name || '').trim(),
+                  logo_url: buildImageUrl(LOGO_BASE_URL, p.logo_path),
+                  kind,
+                }))
+                .filter((p) => {
+                  if (!p.name || seenProv.has(`${p.kind}:${p.name}`)) return false;
+                  seenProv.add(`${p.kind}:${p.name}`);
+                  return true;
+                });
+
+            const flatrate = mapList(brProviders.flatrate, 'streaming');
+            const free = mapList([...(brProviders.free || []), ...(brProviders.ads || [])], 'gratis');
+            const rent = mapList(brProviders.rent, 'aluguel');
+            const buy = mapList(brProviders.buy, 'compra');
+            if (flatrate.length || free.length || rent.length || buy.length) {
+              summary.watch_providers = {
+                link: String(brProviders.link || ''),
+                flatrate: flatrate.slice(0, 8),
+                free: free.slice(0, 6),
+                rent: rent.slice(0, 6),
+                buy: buy.slice(0, 6),
+              };
+            }
+          }
+
+          if (isTV && Array.isArray(payload.seasons)) {
+            summary.seasons_info = payload.seasons
+              .filter((s) => Number(s.season_number) > 0)
+              .map((s) => ({
+                season_number: Number(s.season_number),
+                name: String(s.name || `Temporada ${s.season_number}`).trim(),
+                episode_count: Number(s.episode_count || 0),
+                year: extractYear(s.air_date),
+                poster_url: buildImageUrl(POSTER_CARD_BASE_URL, s.poster_path),
+              }));
+          }
+        }
+
         detailsCache.set(key, { value: summary, expiresAt: Date.now() + DETAILS_TTL_MS });
         return summary;
       } catch {
@@ -155,7 +301,7 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
       unique.push({ mediaType: normType, tmdbID: cleanID, key });
     }
 
-    const concurrency = Math.min(6, unique.length);
+    const concurrency = Math.min(8, unique.length);
     let idx = 0;
     const workers = Array.from({ length: concurrency }, async () => {
       while (idx < unique.length) {
@@ -170,14 +316,16 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
     return out;
   }
 
-  async function search(query, itemType = '') {
-    if (!enabled()) return [];
+  async function searchPaged(query, itemType = '', page = 1) {
+    const empty = { items: [], page: 1, total_pages: 1, total_results: 0 };
+    if (!enabled()) return empty;
     const trimmed = String(query ?? '').trim();
-    if (!trimmed) return [];
+    if (!trimmed) return empty;
 
     const normType = normalizeMediaType(itemType);
     const scope = normType || 'multi';
-    const cacheKey = `${scope}:${trimmed.toLowerCase()}`;
+    const safePage = Math.max(1, Math.min(500, Number(page) || 1));
+    const cacheKey = `${scope}:${safePage}:${trimmed.toLowerCase()}`;
     const cached = searchCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return cached.value;
@@ -192,43 +340,30 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
           query: trimmed,
           language: cleanLang,
           include_adult: 'false',
-          page: '1',
+          page: String(safePage),
         });
         if (!resp.ok) {
-          return [];
+          return empty;
         }
         const payload = await resp.json();
         const rawResults = Array.isArray(payload.results) ? payload.results : [];
-        const hits = [];
+        const items = [];
         for (const entry of rawResults) {
-          const mediaType = scope === 'multi' ? normalizeMediaType(entry.media_type) : scope;
-          if (!mediaType || !entry.id) continue;
-          const isTV = mediaType === 'tv';
-          const title = String(isTV ? (entry.name || entry.title || '') : (entry.title || entry.name || '')).trim();
-          const originalTitle = String(
-            isTV ? (entry.original_name || entry.original_title || '') : (entry.original_title || entry.original_name || '')
-          ).trim();
-          const releaseDate = String(
-            isTV ? (entry.first_air_date || entry.release_date || '') : (entry.release_date || entry.first_air_date || '')
-          ).trim();
-
-          hits.push({
-            tmdb_id: String(entry.id),
-            media_type: mediaType,
-            title: title || originalTitle,
-            original_title: originalTitle,
-            overview: String(entry.overview || '').trim(),
-            poster_url: buildImageUrl(POSTER_BASE_URL, entry.poster_path),
-            backdrop_url: buildImageUrl(BACKDROP_BASE_URL, entry.backdrop_path),
-            year: extractYear(releaseDate),
-            vote_average: Number(entry.vote_average || 0),
-          });
-          if (hits.length >= 15) break;
+          const mapped = mapTMDBListEntry(entry, scope === 'multi' ? '' : scope);
+          if (!mapped) continue;
+          if (!isReleasedDate(mapped.release_date)) continue;
+          items.push(mapped);
         }
-        searchCache.set(cacheKey, { value: hits, expiresAt: Date.now() + SEARCH_TTL_MS });
-        return hits;
+        const result = {
+          items,
+          page: Number(payload.page || safePage),
+          total_pages: Number(payload.total_pages || 1),
+          total_results: Number(payload.total_results || items.length),
+        };
+        searchCache.set(cacheKey, { value: result, expiresAt: Date.now() + SEARCH_TTL_MS });
+        return result;
       } catch {
-        return [];
+        return empty;
       } finally {
         searchInflight.delete(cacheKey);
       }
@@ -238,12 +373,132 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
     return promise;
   }
 
+  async function search(query, itemType = '') {
+    const paged = await searchPaged(query, itemType, 1);
+    return paged.items.slice(0, 15);
+  }
+
+  async function fetchCachedList(cacheKey, endpointPath, params, fallbackMediaType = '') {
+    const empty = { items: [], page: 1, total_pages: 1, total_results: 0 };
+    if (!enabled()) return empty;
+    const cached = listCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    if (listInflight.has(cacheKey)) {
+      return listInflight.get(cacheKey);
+    }
+
+    const promise = (async () => {
+      try {
+        const resp = await requestTMDB(endpointPath, params);
+        if (!resp.ok) return empty;
+        const payload = await resp.json();
+        const rawResults = Array.isArray(payload.results) ? payload.results : [];
+        const items = rawResults
+          .map((entry) => mapTMDBListEntry(entry, fallbackMediaType))
+          .filter((entry) => entry && isReleasedDate(entry.release_date));
+        const result = {
+          items,
+          page: Number(payload.page || params.page || 1),
+          total_pages: Number(payload.total_pages || 1),
+          total_results: Number(payload.total_results || items.length),
+        };
+        listCache.set(cacheKey, { value: result, expiresAt: Date.now() + DISCOVER_TTL_MS });
+        return result;
+      } catch {
+        return empty;
+      } finally {
+        listInflight.delete(cacheKey);
+      }
+    })();
+
+    listInflight.set(cacheKey, promise);
+    return promise;
+  }
+
+  async function getTrending(mediaType = 'all', page = 1) {
+    const safeType = mediaType === 'movie' || mediaType === 'tv' ? mediaType : 'all';
+    const safePage = Math.max(1, Math.min(500, Number(page) || 1));
+    const cacheKey = `trending:${safeType}:${safePage}:${cleanLang}`;
+    return fetchCachedList(
+      cacheKey,
+      `/trending/${safeType}/week`,
+      { language: cleanLang, page: String(safePage) },
+      safeType === 'all' ? '' : safeType
+    );
+  }
+
+  async function discover(mediaType, { genre = '', year = '', sortBy = 'popularity.desc', voteCountGte = '', withoutGenres = '', page = 1 } = {}) {
+    const normType = normalizeMediaType(mediaType) || 'movie';
+    const safePage = Math.max(1, Math.min(500, Number(page) || 1));
+    const today = getTodayISODate();
+    const params = {
+      language: cleanLang,
+      include_adult: 'false',
+      sort_by: sortBy || 'popularity.desc',
+      page: String(safePage),
+    };
+    if (normType === 'tv') {
+      params['first_air_date.lte'] = today;
+    } else {
+      params['primary_release_date.lte'] = today;
+    }
+    if (genre && /^\d+$/.test(String(genre))) {
+      params.with_genres = String(genre);
+    } else if (withoutGenres) {
+      params.without_genres = String(withoutGenres);
+    }
+    if (year && /^\d{4}$/.test(String(year))) {
+      if (normType === 'tv') params.first_air_date_year = String(year);
+      else params.primary_release_year = String(year);
+    }
+    if (voteCountGte) {
+      params['vote_count.gte'] = String(voteCountGte);
+    }
+    if (sortBy === 'primary_release_date.desc' || sortBy === 'first_air_date.desc') {
+      params['vote_count.gte'] = String(voteCountGte || 15);
+    }
+
+    const cacheKey = `discover:${normType}:${JSON.stringify(params)}`;
+    return fetchCachedList(cacheKey, `/discover/${normType}`, params, normType);
+  }
+
+  async function getGenres(mediaType = 'movie') {
+    if (!enabled()) return [];
+    const normType = normalizeMediaType(mediaType) || 'movie';
+    const cacheKey = `genres:${normType}:${cleanLang}`;
+    const cached = genresCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    try {
+      const resp = await requestTMDB(`/genre/${normType}/list`, { language: cleanLang });
+      if (!resp.ok) return [];
+      const payload = await resp.json();
+      const genres = Array.isArray(payload.genres)
+        ? payload.genres.map((g) => ({ id: String(g.id), name: String(g.name || '').trim() })).filter((g) => g.id && g.name)
+        : [];
+      genresCache.set(cacheKey, { value: genres, expiresAt: Date.now() + GENRES_TTL_MS });
+      return genres;
+    } catch {
+      return [];
+    }
+  }
+
   return {
     enabled,
-    language: cleanLang,
+    configure,
+    get language() {
+      return cleanLang;
+    },
     getDetails,
     getBatchDetails,
     search,
+    searchPaged,
+    getTrending,
+    discover,
+    getGenres,
   };
 }
 
@@ -358,7 +613,7 @@ async function enrichCatalogPayload(pathname, payload, tmdbClient) {
     if (payload.tmdb_enabled) return payload;
     const titleObj = payload.title;
     if (titleObj?.tmdb_id) {
-      const summary = await tmdbClient.getDetails(titleObj.item_type, titleObj.tmdb_id);
+      const summary = await tmdbClient.getDetails(titleObj.item_type, titleObj.tmdb_id, { full: true });
       if (summary) {
         return {
           ...payload,
@@ -374,12 +629,25 @@ async function enrichCatalogPayload(pathname, payload, tmdbClient) {
   return payload;
 }
 
-function sendJSON(res, status, data, method = 'GET') {
-  const body = JSON.stringify(data);
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  });
+async function sendCompressed(req, res, status, baseHeaders, rawBuffer, method = 'GET') {
+  const headers = { ...baseHeaders, Vary: 'Accept-Encoding' };
+  const accept = String(req?.headers?.['accept-encoding'] || '');
+  let body = rawBuffer;
+
+  if (method !== 'HEAD' && rawBuffer.length >= 1024) {
+    if (accept.includes('br')) {
+      body = await brotliCompressAsync(rawBuffer, {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 },
+      });
+      headers['Content-Encoding'] = 'br';
+    } else if (accept.includes('gzip')) {
+      body = await gzipAsync(rawBuffer, { level: 5 });
+      headers['Content-Encoding'] = 'gzip';
+    }
+  }
+
+  headers['Content-Length'] = String(body.length);
+  res.writeHead(status, headers);
   if (method === 'HEAD') {
     res.end();
     return;
@@ -387,20 +655,59 @@ function sendJSON(res, status, data, method = 'GET') {
   res.end(body);
 }
 
-async function serveFile(res, filePath, method = 'GET', cacheControl = 'public, max-age=300') {
-  try {
-    const content = await fs.readFile(filePath);
-    const ext = path.extname(filePath).toLowerCase();
-    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-    res.writeHead(200, {
-      'Content-Type': contentType,
+async function sendJSON(req, res, status, data, method = 'GET', cacheControl = 'no-store') {
+  const buf = Buffer.from(JSON.stringify(data), 'utf8');
+  await sendCompressed(
+    req,
+    res,
+    status,
+    {
+      'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': cacheControl,
-    });
-    if (method === 'HEAD') {
+    },
+    buf,
+    method
+  );
+}
+
+const staticFileCache = new Map();
+
+async function serveFile(req, res, filePath, method = 'GET', cacheControl = 'public, max-age=300') {
+  try {
+    const stat = await fs.stat(filePath);
+    const cached = staticFileCache.get(filePath);
+    let content;
+    let etag;
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      content = cached.content;
+      etag = cached.etag;
+    } else {
+      content = await fs.readFile(filePath);
+      const hash = crypto.createHash('sha1').update(content).digest('hex').slice(0, 16);
+      etag = `W/"${hash}"`;
+      staticFileCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, content, etag });
+    }
+
+    if (req?.headers?.['if-none-match'] === etag) {
+      res.writeHead(304, { ETag: etag, 'Cache-Control': cacheControl });
       res.end();
       return true;
     }
-    res.end(content);
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+    await sendCompressed(
+      req,
+      res,
+      200,
+      {
+        'Content-Type': contentType,
+        'Cache-Control': cacheControl,
+        ETag: etag,
+      },
+      content,
+      method
+    );
     return true;
   } catch {
     return false;
@@ -408,7 +715,8 @@ async function serveFile(res, filePath, method = 'GET', cacheControl = 'public, 
 }
 
 export function createAppServer(options = {}) {
-  const betorApiUrl = String(options.betorApiUrl || process.env.BETOR_API_URL || 'http://localhost:8080').replace(/\/+$/, '');
+  const rawBetorApiUrl = options.betorApiUrl !== undefined ? options.betorApiUrl : (process.env.BETOR_API_URL || '');
+  const betorApiUrl = String(rawBetorApiUrl).trim().replace(/\/+$/, '');
   const publicDir = path.resolve(options.publicDir || DEFAULT_PUBLIC_DIR);
   const tmdb = createTMDBClient({
     readToken: options.tmdbReadAccessToken ?? process.env.TMDB_READ_ACCESS_TOKEN ?? '',
@@ -416,6 +724,16 @@ export function createAppServer(options = {}) {
     baseUrl: options.tmdbBaseUrl ?? process.env.TMDB_BASE_URL ?? 'https://api.themoviedb.org/3',
     language: options.tmdbLanguage ?? process.env.TMDB_LANGUAGE ?? 'pt-BR',
   });
+  const catalogService = !betorApiUrl
+    ? createCatalogService({
+        tmdb,
+        downloadItemsUrl: options.downloadItemsUrl,
+        updateIntervalMinutes: options.updateIntervalMinutes,
+        fallbackSamplePath: options.fallbackSamplePath,
+        initialItems: options.initialItems,
+        generatedAt: options.generatedAt,
+      })
+    : null;
 
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
@@ -433,7 +751,7 @@ export function createAppServer(options = {}) {
 
     // 1. Direct Node.js TMDB endpoints
     if (pathname === '/api/tmdb/status') {
-      sendJSON(res, 200, { enabled: tmdb.enabled(), language: tmdb.language }, method);
+      await sendJSON(req, res, 200, { enabled: tmdb.enabled(), language: tmdb.language }, method, 'no-store');
       return;
     }
 
@@ -441,7 +759,7 @@ export function createAppServer(options = {}) {
       const q = parsedUrl.searchParams.get('q') || '';
       const type = parsedUrl.searchParams.get('type') || '';
       const items = await tmdb.search(q, type);
-      sendJSON(res, 200, { query: q, enabled: tmdb.enabled(), items }, method);
+      await sendJSON(req, res, 200, { query: q, enabled: tmdb.enabled(), items }, method, 'public, max-age=60');
       return;
     }
 
@@ -449,24 +767,96 @@ export function createAppServer(options = {}) {
       const rest = pathname.slice('/api/tmdb/details/'.length).replace(/\/+$/, '');
       const parts = rest.split('/');
       if (parts.length !== 2 || !normalizeMediaType(parts[0]) || !isNumericId(parts[1])) {
-        sendJSON(res, 400, { error: 'invalid tmdb details path; expected /api/tmdb/details/{movie|tv}/{id}' }, method);
+        await sendJSON(req, res, 400, { error: 'invalid tmdb details path; expected /api/tmdb/details/{movie|tv}/{id}' }, method);
         return;
       }
       if (!tmdb.enabled()) {
-        sendJSON(res, 503, { error: 'tmdb integration disabled' }, method);
+        await sendJSON(req, res, 503, { error: 'tmdb integration disabled' }, method);
         return;
       }
       const summary = await tmdb.getDetails(parts[0], parts[1]);
       if (!summary) {
-        sendJSON(res, 404, { error: 'tmdb resource not found' }, method);
+        await sendJSON(req, res, 404, { error: 'tmdb resource not found' }, method);
         return;
       }
-      sendJSON(res, 200, summary, method);
+      await sendJSON(req, res, 200, summary, method, 'public, max-age=300');
       return;
     }
 
-    // 2. Proxy BeTor Go backend endpoints
+    // 2. BeTor API endpoints (built-in Node.js catalog engine or proxy to external Go backend)
     if (pathname === '/health' || pathname.startsWith('/v1/search/') || pathname === '/v1/search' || pathname.startsWith('/v1/catalog/')) {
+      if (catalogService) {
+        try {
+          if (pathname === '/health') {
+            await catalogService.ensureReady();
+            const health = catalogService.getHealth();
+            const code = health.status === 'DOWN' ? 503 : 200;
+            await sendJSON(req, res, code, health, method, 'no-store');
+            return;
+          }
+
+          if (pathname === '/v1/search' || pathname === '/v1/search/') {
+            const results = await catalogService.searchProwlarr(parsedUrl.searchParams);
+            await sendJSON(req, res, 200, results, method, 'no-store');
+            return;
+          }
+
+          if (pathname.startsWith('/v1/catalog/')) {
+            const sub = pathname.slice('/v1/catalog/'.length).replace(/\/+$/, '');
+            if (sub === 'home') {
+              await sendJSON(req, res, 200, await catalogService.getHome(), method, 'public, max-age=60, stale-while-revalidate=300');
+              return;
+            }
+            if (sub === 'providers') {
+              await sendJSON(req, res, 200, await catalogService.getProviders(), method, 'public, max-age=300');
+              return;
+            }
+            if (sub === 'genres') {
+              await sendJSON(req, res, 200, await catalogService.getGenres(parsedUrl.searchParams), method, 'public, max-age=3600');
+              return;
+            }
+            if (sub === 'titles') {
+              await sendJSON(req, res, 200, await catalogService.browseTitles(parsedUrl.searchParams), method, 'public, max-age=60');
+              return;
+            }
+            if (sub === 'torrents') {
+              await sendJSON(req, res, 200, await catalogService.browseTorrents(parsedUrl.searchParams), method, 'public, max-age=30');
+              return;
+            }
+            if (sub === 'search') {
+              await sendJSON(req, res, 200, await catalogService.searchCatalog(parsedUrl.searchParams), method, 'public, max-age=60');
+              return;
+            }
+            if (sub === 'title') {
+              await sendJSON(req, res, 400, { error: 'invalid title path; expected /v1/catalog/title/{type}/{tmdbID}' }, method);
+              return;
+            }
+            if (sub.startsWith('title/')) {
+              const parts = sub.slice('title/'.length).split('/');
+              if (parts.length !== 2 || !parts[0].trim() || !parts[1].trim()) {
+                await sendJSON(req, res, 400, { error: 'invalid title path; expected /v1/catalog/title/{type}/{tmdbID}' }, method);
+                return;
+              }
+              const detail = await catalogService.getTitleDetail(parts[0], parts[1]);
+              await sendJSON(
+                req,
+                res,
+                detail.status,
+                detail.body,
+                method,
+                detail.status === 200 ? 'public, max-age=120' : 'no-store'
+              );
+              return;
+            }
+            await sendJSON(req, res, 404, { error: 'catalog route not found' }, method);
+            return;
+          }
+        } catch (err) {
+          await sendJSON(req, res, 500, { error: err?.message || 'internal catalog error' }, method);
+          return;
+        }
+      }
+
       const upstreamUrl = `${betorApiUrl}${pathname}${parsedUrl.search}`;
       try {
         const upstreamResp = await fetch(upstreamUrl, {
@@ -485,35 +875,38 @@ export function createAppServer(options = {}) {
           try {
             const parsed = JSON.parse(rawText);
             const enriched = await enrichCatalogPayload(pathname, parsed, tmdb);
-            sendJSON(res, upstreamResp.status, enriched, method);
+            await sendJSON(req, res, upstreamResp.status, enriched, method);
             return;
           } catch {
             // Fall through and forward raw text if JSON parse failed
           }
         }
-        res.writeHead(upstreamResp.status, {
-          'Content-Type': contentType,
-          'Cache-Control': 'no-store',
-        });
-        res.end(rawText);
+        await sendCompressed(
+          req,
+          res,
+          upstreamResp.status,
+          { 'Content-Type': contentType, 'Cache-Control': 'no-store' },
+          Buffer.from(rawText, 'utf8'),
+          method
+        );
       } catch {
-        sendJSON(res, 502, { error: 'betor-search backend unavailable' }, method);
+        await sendJSON(req, res, 502, { error: 'betor-search backend unavailable' }, method);
       }
       return;
     }
 
     // Reject unknown /api or /v1 routes
     if (pathname.startsWith('/api/') || pathname === '/api' || pathname.startsWith('/v1/') || pathname === '/v1') {
-      sendJSON(res, 404, { error: 'route not found' }, method);
+      await sendJSON(req, res, 404, { error: 'route not found' }, method);
       return;
     }
 
     // 3. Static assets & favicon
     const assetsDir = path.join(publicDir, 'assets');
     if (pathname === '/favicon.ico') {
-      const ok = await serveFile(res, path.join(assetsDir, 'favicon.svg'), method, 'public, max-age=86400');
+      const ok = await serveFile(req, res, path.join(assetsDir, 'favicon.svg'), method, 'public, max-age=86400');
       if (!ok) {
-        sendJSON(res, 404, { error: 'favicon not found' }, method);
+        await sendJSON(req, res, 404, { error: 'favicon not found' }, method);
       }
       return;
     }
@@ -523,12 +916,12 @@ export function createAppServer(options = {}) {
       const rel = assetsMarker !== -1 ? pathname.slice(assetsMarker + '/assets/'.length) : pathname.slice(1);
       const safeTarget = path.resolve(assetsDir, rel);
       if (!safeTarget.startsWith(assetsDir + path.sep)) {
-        sendJSON(res, 404, { error: 'asset not found' }, method);
+        await sendJSON(req, res, 404, { error: 'asset not found' }, method);
         return;
       }
-      const ok = await serveFile(res, safeTarget, method, 'no-cache');
+      const ok = await serveFile(req, res, safeTarget, method, 'public, max-age=300');
       if (!ok) {
-        sendJSON(res, 404, { error: 'asset not found' }, method);
+        await sendJSON(req, res, 404, { error: 'asset not found' }, method);
       }
       return;
     }
@@ -543,7 +936,7 @@ export function createAppServer(options = {}) {
       /^\/titulo\/(movie|tv)\/[0-9]+\/?$/.test(pathname);
 
     if (isSPARoute) {
-      const ok = await serveFile(res, path.join(publicDir, 'index.html'), method, 'no-cache');
+      const ok = await serveFile(req, res, path.join(publicDir, 'index.html'), method, 'no-cache');
       if (!ok) {
         res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('index.html not found');
@@ -553,27 +946,88 @@ export function createAppServer(options = {}) {
 
     // Fallback for any other clean frontend route without file extension
     if (!path.extname(pathname)) {
-      const ok = await serveFile(res, path.join(publicDir, 'index.html'), method, 'no-cache');
+      const ok = await serveFile(req, res, path.join(publicDir, 'index.html'), method, 'no-cache');
       if (ok) return;
     }
 
-    sendJSON(res, 404, { error: 'not found' }, method);
+    await sendJSON(req, res, 404, { error: 'not found' }, method);
   });
 
   return {
     server,
     tmdb,
     betorApiUrl,
+    catalogService,
   };
+}
+
+function parseEnvContent(raw) {
+  const out = {};
+  for (const line of String(raw || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = trimmed.slice(0, eqIdx).trim();
+    let val = trimmed.slice(eqIdx + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+async function readLocalEnvVars() {
+  const projectRoot = path.resolve(__dirname, '../..');
+  const merged = {};
+  for (const filename of ['.env', '.env.local']) {
+    try {
+      const content = await fs.readFile(path.join(projectRoot, filename), 'utf8');
+      Object.assign(merged, parseEnvContent(content));
+    } catch {
+      // Ignore missing or unreadable local env files
+    }
+  }
+  return merged;
+}
+
+function loadLocalEnvFiles() {
+  if (typeof process.loadEnvFile !== 'function') return;
+  const projectRoot = path.resolve(__dirname, '../..');
+  for (const filename of ['.env.local', '.env']) {
+    try {
+      process.loadEnvFile(path.join(projectRoot, filename));
+    } catch {
+      // Ignore missing or unreadable local env files
+    }
+  }
 }
 
 const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
+  loadLocalEnvFiles();
   const port = Number(process.env.PORT || 3000) || 3000;
+  const host = process.env.HOST || '0.0.0.0';
   const app = createAppServer();
-  app.server.listen(port, () => {
+  if (app.catalogService) {
+    app.catalogService.startBackgroundSync();
+  }
+  const envTimer = setInterval(async () => {
+    const fileVars = await readLocalEnvVars();
+    app.tmdb.configure({
+      readToken: process.env.TMDB_READ_ACCESS_TOKEN || fileVars.TMDB_READ_ACCESS_TOKEN || '',
+      apiKey: process.env.TMDB_API_KEY || fileVars.TMDB_API_KEY || '',
+      language: process.env.TMDB_LANGUAGE || fileVars.TMDB_LANGUAGE || 'pt-BR',
+    });
+  }, 5000);
+  if (typeof envTimer.unref === 'function') {
+    envTimer.unref();
+  }
+  app.server.listen(port, host, () => {
+    const modeLabel = app.catalogService ? 'standalone-catalog' : `proxy=${app.betorApiUrl}`;
     console.log(
-      `betor-catalog-web listening on http://localhost:${port} (betor_api=${app.betorApiUrl}, tmdb_enabled=${app.tmdb.enabled()})`
+      `betor-catalog-web listening on http://${host}:${port} (mode=${modeLabel}, tmdb_enabled=${app.tmdb.enabled()})`
     );
   });
 }
