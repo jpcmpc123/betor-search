@@ -1,917 +1,68 @@
 // BeTor Catálogo — Lightweight SPA Client (TMDB Complete Catalog + BeTor Torrents)
+import {
+  buildPaginationPages,
+  countTorrentsBySeason,
+  describeBackTarget,
+  esc,
+  extractAvailableQualities,
+  filterTitleTorrents,
+  fmtBytes,
+  fmtNumber,
+  fmtRelativeDate,
+  fmtRuntime,
+  formatLanguageLabel,
+  mediaLabel,
+  selectHeroSpotlights,
+  stepPopoverIndex,
+  toThumb,
+} from './ui-helpers.js';
 
-const modeMetaEls = document.querySelectorAll('meta[name="betor-mode"]');
-const declaredMode = modeMetaEls.length > 0 ? modeMetaEls[modeMetaEls.length - 1].getAttribute('content') : '';
-const isStaticMode = declaredMode === 'static' || window.location.hostname.endsWith('.github.io');
+import {
+  createStaticCatalog,
+  normalizeBasePath,
+  stripBasePath,
+  withBasePath,
+} from './static-catalog.js';
 
-const TMDB_POSTER_BASE = 'https://image.tmdb.org/t/p/w500';
-const TMDB_BACKDROP_BASE = 'https://image.tmdb.org/t/p/w1280';
+const APP_MODE = (document.querySelector('meta[name="betor-mode"]')?.getAttribute('content') || 'api').trim().toLowerCase();
+const IS_STATIC_MODE = APP_MODE === 'static';
+const META_BASE = document.querySelector('meta[name="betor-base"]')?.getAttribute('content');
+const DERIVED_BASE = (() => {
+  try {
+    const p = new URL('./', import.meta.url).pathname;
+    return p.replace(/\/assets\/?$/, '');
+  } catch {
+    return '';
+  }
+})();
+const BASE_PATH = normalizeBasePath(META_BASE !== null && META_BASE !== undefined ? META_BASE : DERIVED_BASE);
+const staticCatalog = IS_STATIC_MODE ? createStaticCatalog({ basePath: BASE_PATH }) : null;
 
 const CACHE_TTL_MS = 2 * 60 * 1000;
+const DETAIL_TORRENTS_INITIAL = 12;
+const DETAIL_TORRENTS_STEP = 24;
+
 const apiCache = new Map();
 const genreCache = new Map();
 let providersCache = null;
 
-const staticStore = {
-  homePromise: null,
-  titlesPromise: null,
-  torrentsPromise: null,
-};
-
 const rootEl = document.getElementById('app-root');
 const searchForm = document.getElementById('search-form');
 const searchInput = document.getElementById('search-input');
+const searchClearBtn = document.getElementById('search-clear');
 const searchPopover = document.getElementById('search-popover');
+const scrollTopBtn = document.getElementById('scroll-top-btn');
 const toastContainer = document.getElementById('toast-container');
 
 let routeAbort = null;
 let instantTimer = null;
 let instantAbort = null;
-
-function routeHref(route) {
-  if (!route || typeof route !== 'string') return isStaticMode ? '#/' : '/';
-  const normalized = route.startsWith('/') ? route : `/${route}`;
-  return isStaticMode ? `#${normalized}` : normalized;
-}
-
-if (isStaticMode) {
-  document.querySelectorAll('a[data-link]').forEach((a) => {
-    const href = a.getAttribute('href');
-    if (href && href.startsWith('/')) {
-      a.setAttribute('href', routeHref(href));
-    }
-  });
-}
-
-function esc(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function fmtNumber(n) {
-  return new Intl.NumberFormat('pt-BR').format(Number(n || 0));
-}
-
-function fmtBytes(bytes) {
-  const b = Number(bytes || 0);
-  if (!b || b <= 0) return '';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let idx = 0;
-  let val = b;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(val >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`;
-}
-
-function fmtRuntime(mins) {
-  const m = Number(mins || 0);
-  if (!m) return '';
-  const h = Math.floor(m / 60);
-  const rem = m % 60;
-  return h > 0 ? `${h}h ${rem}min` : `${rem}min`;
-}
-
-function fmtRelativeDate(iso) {
-  if (!iso) return '';
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return '';
-  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (diffMin < 60) return `há ${diffMin || 1} min`;
-  const diffH = Math.round(diffMin / 60);
-  if (diffH < 24) return `há ${diffH}h`;
-  const diffD = Math.round(diffH / 24);
-  if (diffD < 30) return `há ${diffD}d`;
-  return new Date(ts).toLocaleDateString('pt-BR');
-}
-
-function mediaLabel(type) {
-  return type === 'tv' ? 'Série' : 'Filme';
-}
-
-function toThumb(url, size = 'w185') {
-  if (!url) return '';
-  return url.replace(/^(https:\/\/image\.tmdb\.org\/t\/p\/)[^/]+(\/.*)$/, `$1${size}$2`);
-}
-
-const PUBLIC_TRACKERS_CLIENT = [
-  'udp://tracker.opentrackr.org:1337/announce',
-  'udp://open.stealth.si:80/announce',
-  'udp://tracker.torrent.eu.org:451/announce',
-  'udp://exodus.desync.com:6969/announce',
-  'udp://tracker.bittor.pw:1337/announce',
-];
-
-const liveStatsCache = new Map();
-const liveFallbackCache = new Map();
-
-function base32ToHexClient(b32) {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-  const clean = String(b32 || '').toUpperCase().replace(/=+$/, '');
-  let bits = '';
-  for (const ch of clean) {
-    const idx = alphabet.indexOf(ch);
-    if (idx === -1) return '';
-    bits += idx.toString(2).padStart(5, '0');
-  }
-  let hex = '';
-  for (let i = 0; i + 4 <= bits.length; i += 4) {
-    hex += Number.parseInt(bits.slice(i, i + 4), 2).toString(16);
-  }
-  return hex.length === 40 ? hex.toLowerCase() : '';
-}
-
-function extractHashFromMagnet(magnetUri) {
-  const m = String(magnetUri || '').match(/btih:([a-zA-Z0-9]{32,40})/i);
-  if (!m) return '';
-  const raw = m[1];
-  if (raw.length === 40 && /^[a-f0-9]{40}$/i.test(raw)) return raw.toLowerCase();
-  if (raw.length === 32) return base32ToHexClient(raw);
-  return '';
-}
-
-function buildClientMagnet(hash, title) {
-  const cleanHash = String(hash || '').toLowerCase().trim();
-  if (!cleanHash) return '';
-  let uri = `magnet:?xt=urn:btih:${cleanHash}`;
-  if (title) uri += `&dn=${encodeURIComponent(title)}`;
-  for (const tr of PUBLIC_TRACKERS_CLIENT) {
-    uri += `&tr=${encodeURIComponent(tr)}`;
-  }
-  return uri;
-}
-
-function isBrazilianLangItem(item) {
-  const langs = Array.isArray(item?.languages) ? item.languages : [];
-  for (const l of langs) {
-    const lower = String(l || '').toLowerCase();
-    if (lower.includes('pt-br') || lower === 'pt' || lower.includes('portug') || lower.includes('dual')) {
-      return true;
-    }
-  }
-  const name = String(item?.release_name || '').toLowerCase();
-  return /\b(dual[\s._-]*audio|dublado|pt[\s._-]?br|legendado)\b/.test(name);
-}
-
-function isEnglishLangItem(item) {
-  const langs = Array.isArray(item?.languages) ? item.languages : [];
-  return langs.some((l) => String(l || '').toLowerCase().startsWith('en'));
-}
-
-function formatLanguageBadge(item) {
-  const isBr = isBrazilianLangItem(item);
-  const langs = Array.isArray(item?.languages) ? item.languages.map((l) => String(l).toLowerCase()) : [];
-  const hasDual = langs.includes('en') && isBr || /dual/i.test(item?.release_name || '');
-  if (hasDual) return { label: 'Dual Áudio / PT-BR', isBr: true };
-  if (isBr) return { label: 'Português', isBr: true };
-  if (langs.some((l) => l.startsWith('ja'))) return { label: 'Japonês', isBr: false };
-  if (langs.some((l) => l.startsWith('es'))) return { label: 'Espanhol', isBr: false };
-  if (langs.some((l) => l.startsWith('en'))) return { label: 'Inglês', isBr: false };
-  return null;
-}
-
-function sortTitleTorrents(list, sortMode = 'best') {
-  const copy = [...list];
-  copy.sort((a, b) => {
-    if (sortMode === 'seeds') {
-      const ds = Number(b.num_seeds || 0) - Number(a.num_seeds || 0);
-      if (ds !== 0) return ds;
-      const dBr = (isBrazilianLangItem(b) ? 1 : 0) - (isBrazilianLangItem(a) ? 1 : 0);
-      if (dBr !== 0) return dBr;
-      return (Date.parse(b.inserted_at || '') || 0) - (Date.parse(a.inserted_at || '') || 0);
-    }
-    if (sortMode === 'recent') {
-      const dt = (Date.parse(b.inserted_at || '') || 0) - (Date.parse(a.inserted_at || '') || 0);
-      if (dt !== 0) return dt;
-      return Number(b.num_seeds || 0) - Number(a.num_seeds || 0);
-    }
-    const dBr = (isBrazilianLangItem(b) ? 1 : 0) - (isBrazilianLangItem(a) ? 1 : 0);
-    if (dBr !== 0) return dBr;
-    const ds = Number(b.num_seeds || 0) - Number(a.num_seeds || 0);
-    if (ds !== 0) return ds;
-    return (Date.parse(b.inserted_at || '') || 0) - (Date.parse(a.inserted_at || '') || 0);
-  });
-  return copy;
-}
-
-async function fetchLiveStatsForHash(hash, signal) {
-  if (!hash) return null;
-  if (liveStatsCache.has(hash)) return liveStatsCache.get(hash);
-  try {
-    const res = await fetch(`https://torrent-stats.dgls.me/torrents/${encodeURIComponent(hash)}`, {
-      signal: signal || AbortSignal.timeout(4500),
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) {
-      liveStatsCache.set(hash, null);
-      return null;
-    }
-    const payload = await res.json();
-    const rows = Array.isArray(payload?.tracker_stats) ? payload.tracker_stats : [];
-    let bestSeeds = Number(payload?.seeds || 0);
-    let bestPeers = Number(payload?.peers || 0);
-    for (const st of rows) {
-      const s = Number(st?.seeds || 0);
-      const p = Number(st?.peers || 0);
-      if (s > bestSeeds) bestSeeds = s;
-      if (p > bestPeers) bestPeers = p;
-    }
-    const result = { seeds: bestSeeds, peers: bestPeers };
-    liveStatsCache.set(hash, result);
-    return result;
-  } catch {
-    return null;
-  }
-}
-
-async function enrichTorrentsWithLiveStats(torrents, signal, onUpdated) {
-  const candidates = [];
-  for (const item of torrents) {
-    if (Number(item?.num_seeds || 0) > 0) continue;
-    const hash = extractHashFromMagnet(item?.magnet_uri);
-    if (!hash) continue;
-    candidates.push({ item, hash });
-    if (candidates.length >= 15) break;
-  }
-  if (candidates.length === 0) return;
-
-  let cursor = 0;
-  let updatedAny = false;
-  const worker = async () => {
-    while (cursor < candidates.length) {
-      if (signal?.aborted) return;
-      const current = candidates[cursor++];
-      const stats = await fetchLiveStatsForHash(current.hash, signal);
-      if (stats && (stats.seeds > 0 || stats.peers > 0)) {
-        current.item.num_seeds = stats.seeds;
-        current.item.num_peers = stats.peers;
-        updatedAny = true;
-      }
-    }
-  };
-  await Promise.all([worker(), worker(), worker()]);
-  if (updatedAny && !signal?.aborted && typeof onUpdated === 'function') {
-    onUpdated();
-  }
-}
-
-async function fetchClientFallbacks(titleObj, signal) {
-  const imdb = String(titleObj?.imdb_id || '').trim().toLowerCase();
-  if (!imdb) return [];
-  const cacheKey = `${titleObj.item_type}:${imdb}`;
-  if (liveFallbackCache.has(cacheKey)) return liveFallbackCache.get(cacheKey);
-
-  const items = [];
-  if (titleObj.item_type === 'tv') {
-    const digits = imdb.replace(/^tt/i, '').replace(/\D/g, '');
-    if (digits) {
-      try {
-        const res = await fetch(`https://eztvx.to/api/get-torrents?imdb_id=${encodeURIComponent(digits)}&limit=50`, {
-          signal: signal || AbortSignal.timeout(6000),
-          headers: { Accept: 'application/json' },
-        });
-        if (res.ok) {
-          const data = await res.json();
-          const rows = Array.isArray(data?.torrents) ? data.torrents : [];
-          for (const row of rows) {
-            const name = String(row.title || row.filename || '').trim();
-            const magnet = String(row.magnet_url || '').trim() || buildClientMagnet(row.hash, name);
-            if (!name || !magnet) continue;
-            const s = Number.parseInt(row.season, 10);
-            const seasons = Number.isFinite(s) && s > 0 ? [s] : [];
-            items.push({
-              id: `eztv:${row.hash || row.id || name}`,
-              item_type: 'tv',
-              tmdb_id: titleObj.tmdb_id || '',
-              imdb_id: imdb,
-              title: titleObj.title || name,
-              year: titleObj.year || '',
-              release_name: name,
-              provider_slug: 'eztv',
-              provider_label: 'EZTV',
-              provider_url: row.torrent_url || '',
-              magnet_uri: magnet,
-              languages: ['en'],
-              seasons,
-              size_bytes: Number(row.size_bytes || 0),
-              quality_tags: /\b(2160p|1080p|720p|4k)\b/i.test(name) ? [name.match(/\b(2160p|1080p|720p|4k)\b/i)[1]] : [],
-              num_seeds: Number(row.seeds || 0),
-              num_peers: Number(row.peers || 0),
-              source: 'eztv',
-              inserted_at: row.date_released_unix ? new Date(Number(row.date_released_unix) * 1000).toISOString() : '',
-            });
-          }
-        }
-      } catch {
-        // Ignore CORS/network timeout quietly
-      }
-    }
-  } else if (titleObj.item_type === 'movie') {
-    try {
-      const res = await fetch(`https://yts.pw/api/v2/list_movies.json?query_term=${encodeURIComponent(imdb)}`, {
-        signal: signal || AbortSignal.timeout(6000),
-        headers: { Accept: 'application/json' },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const movies = Array.isArray(data?.data?.movies) ? data.data.movies : [];
-        for (const m of movies) {
-          for (const t of Array.isArray(m.torrents) ? m.torrents : []) {
-            if (!t?.hash) continue;
-            const rel = `${m.title || titleObj.title} ${m.year || ''} ${t.quality || ''} ${t.type || ''} YTS`.trim();
-            items.push({
-              id: `yts:${String(t.hash).toLowerCase()}`,
-              item_type: 'movie',
-              tmdb_id: titleObj.tmdb_id || '',
-              imdb_id: imdb,
-              title: titleObj.title || m.title || '',
-              year: titleObj.year || String(m.year || ''),
-              release_name: rel,
-              provider_slug: 'yts',
-              provider_label: 'YTS',
-              provider_url: t.url || m.url || '',
-              magnet_uri: buildClientMagnet(t.hash, rel),
-              languages: ['en'],
-              seasons: [],
-              size_bytes: Number(t.size_bytes || 0),
-              quality_tags: [t.quality, t.type].filter(Boolean),
-              num_seeds: Number(t.seeds || 0),
-              num_peers: Number(t.peers || 0),
-              source: 'yts',
-              inserted_at: t.date_uploaded || '',
-            });
-          }
-        }
-      }
-    } catch {
-      // Ignore CORS/network timeout quietly
-    }
-  }
-
-  liveFallbackCache.set(cacheKey, items);
-  return items;
-}
-
-const cinemetaSearchCache = new Map();
-const cinemetaMetaCache = new Map();
-
-function mapCinemetaSummary(meta, fallbackType = 'movie') {
-  if (!meta) return null;
-  const imdbID = String(meta.imdb_id || meta.id || '').trim();
-  if (!imdbID) return null;
-  const mediaType = meta.type === 'series' || fallbackType === 'tv' ? 'tv' : 'movie';
-  const yearMatch = String(meta.releaseInfo || meta.year || '').match(/\d{4}/);
-  const cast = Array.isArray(meta.cast)
-    ? meta.cast.slice(0, 12).map((name) => ({ name: String(name), character: '', profile_url: '' }))
-    : [];
-  const directors = Array.isArray(meta.director) ? meta.director : [];
-  const videos = Array.isArray(meta.videos) ? meta.videos : [];
-  const seasonNums = new Set(videos.map((v) => Number(v.season || 0)).filter((s) => s > 0));
-  const voteAvg = Number.parseFloat(meta.imdbRating || '0') || 0;
-
-  return {
-    tmdb_id: imdbID,
-    imdb_id: imdbID,
-    item_type: mediaType,
-    title: String(meta.name || '').trim(),
-    original_title: String(meta.name || '').trim(),
-    poster_url: meta.poster || `https://images.metahub.space/poster/small/${encodeURIComponent(imdbID)}/img`,
-    backdrop_url: meta.background || `https://images.metahub.space/background/medium/${encodeURIComponent(imdbID)}/img`,
-    year: yearMatch ? yearMatch[0] : '',
-    release_date: yearMatch ? `${yearMatch[0]}-01-01` : '',
-    vote_average: voteAvg,
-    genres: Array.isArray(meta.genres) ? meta.genres : [],
-    overview: String(meta.description || '').trim(),
-    runtime: Number.parseInt(meta.runtime || '0', 10) || 0,
-    tagline: '',
-    number_of_seasons: seasonNums.size,
-    number_of_episodes: videos.length,
-    directors,
-    cast,
-    seasons_info: Array.from(seasonNums)
-      .sort((a, b) => a - b)
-      .map((num) => ({
-        season_number: num,
-        name: `Temporada ${num}`,
-        episode_count: videos.filter((v) => Number(v.season) === num).length,
-        poster_url: '',
-        year: '',
-      })),
-    torrent_count: 0,
-    providers: [],
-    languages: [],
-    seasons: [],
-  };
-}
-
-async function searchCinemeta(query, itemType, signal) {
-  const clean = String(query || '').trim();
-  if (clean.length < 2) return [];
-  const cacheKey = `${itemType || 'all'}:${clean.toLowerCase()}`;
-  if (cinemetaSearchCache.has(cacheKey)) return cinemetaSearchCache.get(cacheKey);
-
-  const types = itemType === 'movie' ? ['movie'] : itemType === 'tv' ? ['series'] : ['movie', 'series'];
-  const batches = await Promise.all(
-    types.map(async (cType) => {
-      try {
-        const res = await fetch(
-          `https://v3-cinemeta.strem.io/catalog/${cType}/top/search=${encodeURIComponent(clean)}.json`,
-          { signal: signal || AbortSignal.timeout(4500), headers: { Accept: 'application/json' } }
-        );
-        if (!res.ok) return [];
-        const data = await res.json();
-        return Array.isArray(data?.metas)
-          ? data.metas.slice(0, 12).map((m) => mapCinemetaSummary(m, cType === 'series' ? 'tv' : 'movie')).filter(Boolean)
-          : [];
-      } catch {
-        return [];
-      }
-    })
-  );
-
-  const merged = [];
-  const seen = new Set();
-  for (const list of batches) {
-    for (const item of list) {
-      if (seen.has(item.imdb_id)) continue;
-      seen.add(item.imdb_id);
-      merged.push(item);
-    }
-  }
-  cinemetaSearchCache.set(cacheKey, merged);
-  return merged;
-}
-
-async function fetchCinemetaMeta(mediaType, imdbID, signal) {
-  const cleanImdb = String(imdbID || '').trim().toLowerCase();
-  if (!/^tt\d+$/.test(cleanImdb)) return null;
-  const cType = mediaType === 'tv' ? 'series' : 'movie';
-  const cacheKey = `${cType}:${cleanImdb}`;
-  if (cinemetaMetaCache.has(cacheKey)) return cinemetaMetaCache.get(cacheKey);
-
-  try {
-    const res = await fetch(`https://v3-cinemeta.strem.io/meta/${cType}/${encodeURIComponent(cleanImdb)}.json`, {
-      signal: signal || AbortSignal.timeout(5500),
-      headers: { Accept: 'application/json' },
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    const mapped = mapCinemetaSummary(data?.meta, mediaType);
-    if (mapped) cinemetaMetaCache.set(cacheKey, mapped);
-    return mapped;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeSearchText(input) {
-  return String(input || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]+/g, ' ')
-    .trim();
-}
-
-function expandImageUrl(prefix, val) {
-  if (!val) return '';
-  if (val.startsWith('http://') || val.startsWith('https://')) return val;
-  return prefix + (val.startsWith('/') ? val : `/${val}`);
-}
-
-function matchesLanguageList(langs, target) {
-  const cleanTarget = String(target || '').trim().toLowerCase();
-  if (!cleanTarget) return true;
-  if (!Array.isArray(langs)) return false;
-  return langs.some((lang) => {
-    const lower = String(lang || '').trim().toLowerCase();
-    if (lower === cleanTarget) return true;
-    if (cleanTarget === 'pt' && (lower === 'pt-br' || lower.startsWith('pt'))) return true;
-    return false;
-  });
-}
-
-function classifyQueryId(raw) {
-  const trimmed = String(raw || '').trim();
-  if (!trimmed) return {};
-  if (/^tt\d+$/i.test(trimmed)) return { imdbID: trimmed.toLowerCase() };
-  if (/^\d+$/.test(trimmed)) return { tmdbID: trimmed };
-  return {};
-}
-
-async function fetchStaticData(relPath, signal) {
-  const resp = await fetch(relPath, { headers: { Accept: 'application/json' }, signal });
-  if (!resp.ok) {
-    const err = new Error(`HTTP ${resp.status}`);
-    err.status = resp.status;
-    throw err;
-  }
-  return resp.json();
-}
-
-async function getStaticHome(signal) {
-  if (!staticStore.homePromise) {
-    staticStore.homePromise = fetchStaticData('./data/home.json', signal).catch((err) => {
-      staticStore.homePromise = null;
-      throw err;
-    });
-  }
-  return staticStore.homePromise;
-}
-
-async function getStaticTitlesIndex(signal) {
-  if (!staticStore.titlesPromise) {
-    staticStore.titlesPromise = fetchStaticData('./data/titles.json', signal)
-      .then((raw) => {
-        const providerMap = new Map();
-        (raw.providers || []).forEach((p) => providerMap.set(p.slug, p.label));
-
-        const byKey = new Map();
-        const titles = (raw.titles || []).map((row) => {
-          const itemType = row[0] === 'tv' || row[0] === 1 ? 'tv' : 'movie';
-          const obj = {
-            item_type: itemType,
-            tmdb_id: row[1] || '',
-            imdb_id: row[2] || '',
-            title: row[3] || '',
-            original_title: row[4] || '',
-            poster_url: expandImageUrl(TMDB_POSTER_BASE, row[5] || ''),
-            backdrop_url: expandImageUrl(TMDB_BACKDROP_BASE, row[6] || ''),
-            year: row[7] || '',
-            vote_average: Number(row[8] || 0),
-            genres: Array.isArray(row[9]) ? row[9] : [],
-            overview: row[10] || '',
-            runtime: Number(row[11] || 0),
-            tagline: row[12] || '',
-            number_of_seasons: Number(row[13] || 0),
-            number_of_episodes: Number(row[14] || 0),
-            torrent_count: Number(row[15] || 0),
-            latest_inserted_at: row[16] || '',
-            latest_release_name: row[17] || '',
-            providers: Array.isArray(row[18]) ? row[18] : [],
-            languages: Array.isArray(row[19]) ? row[19] : [],
-            seasons: Array.isArray(row[20]) ? row[20] : [],
-            _sortTs: Date.parse(row[16] || '') || 0,
-            _norm: normalizeSearchText(`${row[3] || ''} ${row[4] || ''} ${row[1] || ''} ${row[2] || ''} ${row[17] || ''}`),
-          };
-          if (obj.tmdb_id) {
-            byKey.set(`${itemType}:${obj.tmdb_id}`, obj);
-          }
-          return obj;
-        });
-
-        return {
-          meta: raw,
-          providers: raw.providers || [],
-          providerMap,
-          titles,
-          movies: titles.filter((t) => t.item_type === 'movie'),
-          series: titles.filter((t) => t.item_type === 'tv'),
-          byKey,
-        };
-      })
-      .catch((err) => {
-        staticStore.titlesPromise = null;
-        throw err;
-      });
-  }
-  return staticStore.titlesPromise;
-}
-
-async function getStaticTorrentsIndex(signal) {
-  if (!staticStore.torrentsPromise) {
-    staticStore.torrentsPromise = (async () => {
-      const titlesIdx = await getStaticTitlesIndex(signal);
-      const chunkCount = Number(titlesIdx.meta.chunk_count || 1);
-      const chunks = await Promise.all(
-        Array.from({ length: chunkCount }, (_, i) => fetchStaticData(`./data/torrents-${i}.json`, signal))
-      );
-      const all = [];
-      for (const rows of chunks) {
-        for (const r of rows) {
-          const itemType = r[1] === 1 || r[1] === 'tv' ? 'tv' : 'movie';
-          const tmdbID = r[2] || '';
-          const key = tmdbID ? `${itemType}:${tmdbID}` : '';
-          const titleEntry = key ? titlesIdx.byKey.get(key) : null;
-          const slug = r[4] || '';
-          const providerLabel = titlesIdx.providerMap.get(slug) || slug;
-          const titleText = titleEntry?.title || r[5] || '';
-          const originalTitle = titleEntry?.original_title || '';
-          all.push({
-            id: r[0] || '',
-            item_type: itemType,
-            tmdb_id: tmdbID,
-            imdb_id: r[3] || '',
-            title: titleText,
-            poster_url: titleEntry?.poster_url || '',
-            year: titleEntry?.year || '',
-            release_name: r[5] || '',
-            provider_slug: slug,
-            provider_label: providerLabel,
-            provider_url: r[12] || '',
-            magnet_uri: r[6] || '',
-            languages: Array.isArray(r[7]) ? r[7] : [],
-            seasons: Array.isArray(r[8]) ? r[8] : [],
-            inserted_at: r[9] || '',
-            size_bytes: Number(r[10] || 0),
-            quality_tags: Array.isArray(r[11]) ? r[11] : [],
-            num_seeds: Number(r[13] || 0),
-            num_peers: Number(r[14] || 0),
-            source: r[15] || '',
-            _key: key,
-            _norm: normalizeSearchText(`${r[5] || ''} ${titleText} ${originalTitle} ${slug} ${providerLabel} ${r[3] || ''} ${tmdbID}`),
-          });
-        }
-      }
-      return { titlesIdx, torrents: all };
-    })().catch((err) => {
-      staticStore.torrentsPromise = null;
-      throw err;
-    });
-  }
-  return staticStore.torrentsPromise;
-}
-
-async function staticCatalogFetch(url, signal) {
-  const parsed = new URL(url, 'http://localhost');
-  const pathname = parsed.pathname;
-  const sp = parsed.searchParams;
-
-  if (pathname === '/v1/catalog/home') {
-    return getStaticHome(signal);
-  }
-
-  if (pathname === '/v1/catalog/providers') {
-    const home = await getStaticHome(signal);
-    return { items: home.providers || [] };
-  }
-
-  if (pathname === '/v1/catalog/genres') {
-    const idx = await getStaticTitlesIndex(signal);
-    const itemType = sp.get('item_type') || '';
-    const source = itemType === 'tv' ? idx.series : itemType === 'movie' ? idx.movies : idx.titles;
-    const genreSet = new Set();
-    for (const t of source) {
-      for (const g of t.genres) {
-        if (g) genreSet.add(g);
-      }
-    }
-    return {
-      genres: Array.from(genreSet)
-        .sort((a, b) => a.localeCompare(b, 'pt-BR'))
-        .map((name) => ({ id: name, name })),
-    };
-  }
-
-  if (pathname === '/v1/catalog/titles') {
-    const idx = await getStaticTitlesIndex(signal);
-    const itemType = sp.get('item_type') || '';
-    const sourceParam = sp.get('source') === 'all' ? 'all' : 'torrents';
-    const genre = (sp.get('genre') || '').trim();
-    const sort = sp.get('sort') || (sourceParam === 'all' ? 'popular' : 'recent');
-    const provider = (sp.get('provider') || '').trim().toLowerCase();
-    const language = (sp.get('language') || '').trim().toLowerCase();
-    const page = Math.max(1, Number.parseInt(sp.get('page') || '1', 10) || 1);
-    const size = Math.min(48, Math.max(1, Number.parseInt(sp.get('size') || '24', 10) || 24));
-
-    const source = itemType === 'tv' ? idx.series : itemType === 'movie' ? idx.movies : idx.titles;
-    const filtered = source.filter((t) => {
-      if (sourceParam === 'torrents') {
-        if (provider && !t.providers.includes(provider)) return false;
-        if (language && !matchesLanguageList(t.languages, language)) return false;
-      } else if (genre) {
-        if (!t.genres.includes(genre)) return false;
-      }
-      return true;
-    });
-
-    const sorted = [...filtered];
-    if (sort === 'popular') {
-      sorted.sort((a, b) => b.torrent_count - a.torrent_count || b.vote_average - a.vote_average || b._sortTs - a._sortTs);
-    } else if (sort === 'rating') {
-      sorted.sort((a, b) => b.vote_average - a.vote_average || b.torrent_count - a.torrent_count);
-    } else {
-      sorted.sort((a, b) => b._sortTs - a._sortTs);
-    }
-
-    const total = sorted.length;
-    const totalPages = Math.max(1, Math.ceil(total / size));
-    const start = (page - 1) * size;
-    return {
-      items: sorted.slice(start, start + size),
-      total,
-      page,
-      size,
-      total_pages: totalPages,
-      source: sourceParam,
-      tmdb_enabled: Boolean(idx.meta.tmdb_enabled),
-    };
-  }
-
-  if (pathname === '/v1/catalog/torrents') {
-    const { torrents } = await getStaticTorrentsIndex(signal);
-    const q = (sp.get('q') || '').trim();
-    const itemType = sp.get('item_type') || '';
-    const provider = (sp.get('provider') || '').trim().toLowerCase();
-    const language = (sp.get('language') || '').trim().toLowerCase();
-    const season = Number.parseInt(sp.get('season') || '0', 10) || 0;
-    const page = Math.max(1, Number.parseInt(sp.get('page') || '1', 10) || 1);
-    const size = Math.min(50, Math.max(1, Number.parseInt(sp.get('size') || '24', 10) || 24));
-
-    const tokens = normalizeSearchText(q).split(' ').filter(Boolean);
-    const exactId = classifyQueryId(q);
-
-    const filtered = torrents.filter((t) => {
-      if (itemType && t.item_type !== itemType) return false;
-      if (provider && t.provider_slug.toLowerCase() !== provider) return false;
-      if (language && !matchesLanguageList(t.languages, language)) return false;
-      if (season > 0 && !t.seasons.includes(season)) return false;
-      if (tokens.length > 0) {
-        const idMatch =
-          (exactId.imdbID && t.imdb_id.toLowerCase() === exactId.imdbID) ||
-          (exactId.tmdbID && t.tmdb_id === exactId.tmdbID);
-        if (!idMatch && !tokens.every((tok) => t._norm.includes(tok))) return false;
-      }
-      return true;
-    });
-
-    const start = (page - 1) * size;
-    return {
-      items: filtered.slice(start, start + size),
-      total: filtered.length,
-      page,
-      size,
-    };
-  }
-
-  if (pathname === '/v1/catalog/search') {
-    const q = (sp.get('q') || '').trim();
-    const itemType = sp.get('item_type') || '';
-    const provider = (sp.get('provider') || '').trim().toLowerCase();
-    const language = (sp.get('language') || '').trim().toLowerCase();
-    const page = Math.max(1, Number.parseInt(sp.get('page') || '1', 10) || 1);
-    const size = Math.min(50, Math.max(1, Number.parseInt(sp.get('size') || '24', 10) || 24));
-
-    const tokens = normalizeSearchText(q).split(' ').filter(Boolean);
-    const exactId = classifyQueryId(q);
-
-    if (size <= 6 && tokens.length > 0) {
-      const [idx, cinemetaHits] = await Promise.all([
-        getStaticTitlesIndex(signal),
-        !provider && !language && q.length >= 2 ? searchCinemeta(q, itemType, signal) : Promise.resolve([]),
-      ]);
-      const source = itemType === 'tv' ? idx.series : itemType === 'movie' ? idx.movies : idx.titles;
-      const matchedTitles = source.filter((t) => {
-        if (provider && !t.providers.includes(provider)) return false;
-        if (language && !matchesLanguageList(t.languages, language)) return false;
-        const idMatch =
-          (exactId.imdbID && t.imdb_id.toLowerCase() === exactId.imdbID) ||
-          (exactId.tmdbID && t.tmdb_id === exactId.tmdbID);
-        return idMatch || tokens.every((tok) => t._norm.includes(tok));
-      });
-      const seenImdb = new Set(matchedTitles.map((t) => (t.imdb_id || '').toLowerCase()).filter(Boolean));
-      const mergedTitles = [...matchedTitles];
-      for (const hit of cinemetaHits) {
-        if (itemType && hit.item_type !== itemType) continue;
-        const im = (hit.imdb_id || '').toLowerCase();
-        if (im && seenImdb.has(im)) continue;
-        if (im) seenImdb.add(im);
-        mergedTitles.push(hit);
-      }
-      const totalTorrents = mergedTitles.reduce((sum, t) => sum + (t.torrent_count || 0), 0);
-      return {
-        query: q,
-        titles: mergedTitles.slice(0, size),
-        torrents: [],
-        total_titles: mergedTitles.length,
-        total_torrents: totalTorrents,
-        total_title_pages: Math.max(1, Math.ceil(mergedTitles.length / size)),
-        page: 1,
-        size,
-        tmdb_enabled: Boolean(idx.meta.tmdb_enabled),
-      };
-    }
-
-    const [{ titlesIdx, torrents }, cinemetaHits] = await Promise.all([
-      getStaticTorrentsIndex(signal),
-      !provider && !language && q.length >= 2 && page === 1 ? searchCinemeta(q, itemType, signal) : Promise.resolve([]),
-    ]);
-    const matchedTorrentKeys = new Set();
-    const matchedTorrents = torrents.filter((t) => {
-      if (itemType && t.item_type !== itemType) return false;
-      if (provider && t.provider_slug.toLowerCase() !== provider) return false;
-      if (language && !matchesLanguageList(t.languages, language)) return false;
-      if (tokens.length > 0) {
-        const idMatch =
-          (exactId.imdbID && t.imdb_id.toLowerCase() === exactId.imdbID) ||
-          (exactId.tmdbID && t.tmdb_id === exactId.tmdbID);
-        if (!idMatch && !tokens.every((tok) => t._norm.includes(tok))) return false;
-      }
-      if (t._key) matchedTorrentKeys.add(t._key);
-      return true;
-    });
-
-    const matchedTitles = titlesIdx.titles.filter((t) => {
-      if (itemType && t.item_type !== itemType) return false;
-      if (provider && !t.providers.includes(provider)) return false;
-      if (language && !matchesLanguageList(t.languages, language)) return false;
-      const key = `${t.item_type}:${t.tmdb_id}`;
-      if (matchedTorrentKeys.has(key)) return true;
-      if (tokens.length === 0) return true;
-      const idMatch =
-        (exactId.imdbID && t.imdb_id.toLowerCase() === exactId.imdbID) ||
-        (exactId.tmdbID && t.tmdb_id === exactId.tmdbID);
-      return idMatch || tokens.every((tok) => t._norm.includes(tok));
-    });
-
-    const seenImdb = new Set(matchedTitles.map((t) => (t.imdb_id || '').toLowerCase()).filter(Boolean));
-    for (const hit of cinemetaHits) {
-      if (itemType && hit.item_type !== itemType) continue;
-      const im = (hit.imdb_id || '').toLowerCase();
-      if (im && seenImdb.has(im)) continue;
-      if (im) seenImdb.add(im);
-      matchedTitles.push(hit);
-    }
-
-    const titleSize = 24;
-    const totalTitlePages = Math.max(1, Math.ceil(matchedTitles.length / titleSize));
-    const titleStart = (page - 1) * titleSize;
-    const torrentStart = (page - 1) * size;
-
-    return {
-      query: q,
-      titles: matchedTitles.slice(titleStart, titleStart + titleSize),
-      torrents: matchedTorrents.slice(torrentStart, torrentStart + size),
-      total_titles: matchedTitles.length,
-      total_torrents: matchedTorrents.length,
-      total_title_pages: totalTitlePages,
-      page,
-      size,
-      tmdb_enabled: Boolean(titlesIdx.meta.tmdb_enabled),
-    };
-  }
-
-  const detailMatch = pathname.match(/^\/v1\/catalog\/title\/(movie|tv)\/([0-9]+|tt[0-9]+)$/i);
-  if (detailMatch) {
-    const { titlesIdx, torrents } = await getStaticTorrentsIndex(signal);
-    const reqType = detailMatch[1].toLowerCase();
-    const reqId = detailMatch[2];
-    const key = `${reqType}:${reqId}`;
-    let titleObj = titlesIdx.byKey.get(key);
-    if (!titleObj && /^tt\d+$/i.test(reqId)) {
-      const cleanImdb = reqId.toLowerCase();
-      titleObj = titlesIdx.titles.find((t) => t.item_type === reqType && (t.imdb_id || '').toLowerCase() === cleanImdb);
-      if (!titleObj) {
-        titleObj = await fetchCinemetaMeta(reqType, cleanImdb, signal);
-      }
-    }
-    if (!titleObj) {
-      const err = new Error('HTTP 404');
-      err.status = 404;
-      throw err;
-    }
-    const cleanImdb = (titleObj.imdb_id || '').toLowerCase();
-    const localKey = titleObj.tmdb_id && /^\d+$/.test(titleObj.tmdb_id) ? `${reqType}:${titleObj.tmdb_id}` : '';
-    const titleTorrents = torrents.filter(
-      (t) => (localKey && t._key === localKey) || (cleanImdb && (t.imdb_id || '').toLowerCase() === cleanImdb)
-    );
-    const seasonsSet = new Set();
-    const langSet = new Set();
-    const provSet = new Set();
-    for (const t of titleTorrents) {
-      t.seasons.forEach((s) => seasonsSet.add(s));
-      t.languages.forEach((l) => langSet.add(l));
-      if (t.provider_slug) provSet.add(t.provider_slug);
-    }
-    const genresSet = new Set(titleObj.genres || []);
-    const sameType = reqType === 'tv' ? titlesIdx.series : titlesIdx.movies;
-    const recommendations = genresSet.size > 0
-      ? sameType
-          .filter((cand) => cand.tmdb_id !== titleObj.tmdb_id && cand.genres.some((g) => genresSet.has(g)))
-          .slice(0, 6)
-      : [];
-
-    return {
-      title: titleObj,
-      available_seasons: Array.from(seasonsSet).sort((a, b) => a - b),
-      available_languages: Array.from(langSet).sort(),
-      available_providers: Array.from(provSet).sort(),
-      torrents: titleTorrents,
-      recommendations,
-      tmdb_enabled: Boolean(titlesIdx.meta.tmdb_enabled),
-    };
-  }
-
-  const err = new Error('HTTP 404');
-  err.status = 404;
-  throw err;
-}
-
+let popoverActiveIndex = -1;
+let currentRouteKey = '';
+let currentFullPath = `${stripBasePath(window.location.pathname, BASE_PATH)}${window.location.search}`;
+let previousAppPath = '';
+
+// ===== Notifications & Clipboard =====
 function showToast(message) {
   const el = document.createElement('div');
   el.className = 'toast';
@@ -920,27 +71,47 @@ function showToast(message) {
   setTimeout(() => el.remove(), 2600);
 }
 
-async function copyText(text) {
+async function copyText(text, triggerBtn = null) {
+  let copied = false;
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
-      showToast('Magnet copiado para a área de transferência');
-      return;
+      copied = true;
     }
   } catch {
     // Fallback below
   }
-  const ta = document.createElement('textarea');
-  ta.value = text;
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  ta.select();
-  document.execCommand('copy');
-  ta.remove();
+  if (!copied) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+    } catch {
+      // Ignore execCommand failures in restricted environments
+    }
+    ta.remove();
+  }
+
+  if (triggerBtn) {
+    const prevLabel = triggerBtn.dataset.originalLabel || triggerBtn.textContent;
+    triggerBtn.dataset.originalLabel = prevLabel;
+    triggerBtn.textContent = 'Copiado ✓';
+    triggerBtn.classList.add('btn-copied');
+    clearTimeout(triggerBtn._copyTimer);
+    triggerBtn._copyTimer = setTimeout(() => {
+      triggerBtn.textContent = prevLabel;
+      triggerBtn.classList.remove('btn-copied');
+    }, 1800);
+  }
   showToast('Magnet copiado para a área de transferência');
 }
 
+// ===== Data Fetching =====
 async function fetchJSON(url, { signal, useCache = true } = {}) {
   if (useCache) {
     const cached = apiCache.get(url);
@@ -949,10 +120,11 @@ async function fetchJSON(url, { signal, useCache = true } = {}) {
     }
   }
   let data;
-  if (isStaticMode && url.startsWith('/v1/catalog/')) {
-    data = await staticCatalogFetch(url, signal);
+  if (IS_STATIC_MODE && staticCatalog && url.startsWith('/v1/catalog/')) {
+    data = await staticCatalog.request(url, { signal });
   } else {
-    const resp = await fetch(url, { headers: { Accept: 'application/json' }, signal });
+    const targetUrl = url.startsWith('/') ? withBasePath(url, BASE_PATH) : url;
+    const resp = await fetch(targetUrl, { headers: { Accept: 'application/json' }, signal });
     if (!resp.ok) {
       const err = new Error(`HTTP ${resp.status}`);
       err.status = resp.status;
@@ -993,34 +165,119 @@ async function loadGenres(itemType) {
   }
 }
 
-function navigate(url, { replace = false } = {}) {
-  hidePopover();
-  if (isStaticMode) {
-    const targetHash = routeHref(url);
-    if (replace) {
-      history.replaceState({}, '', targetHash);
-    } else {
-      window.location.hash = targetHash;
-    }
-  } else if (replace) {
-    history.replaceState({}, '', url);
-  } else {
-    history.pushState({}, '', url);
+// ===== Navigation & Header Sync =====
+function syncSearchInputUI() {
+  const hasVal = searchInput.value.length > 0;
+  searchForm.classList.toggle('has-value', hasVal);
+  if (searchClearBtn) {
+    searchClearBtn.hidden = !hasVal;
   }
-  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+function rewriteLinksWithBase(container) {
+  if (!BASE_PATH || !container) return;
+  container.querySelectorAll('a[data-link]').forEach((a) => {
+    const raw = a.getAttribute('href');
+    if (raw && raw.startsWith('/')) {
+      a.setAttribute('href', withBasePath(raw, BASE_PATH));
+    }
+  });
+}
+
+function toAppPath(rawHref) {
+  const parsed = new URL(rawHref, window.location.origin);
+  return `${stripBasePath(parsed.pathname, BASE_PATH)}${parsed.search}${parsed.hash}`;
+}
+
+function navigate(url, { replace = false, preserveScroll = false } = {}) {
+  hidePopover();
+  const nextFullPath = toAppPath(url);
+  if (nextFullPath !== currentFullPath && !replace) {
+    previousAppPath = currentFullPath;
+  }
+  currentFullPath = nextFullPath;
+  const browserUrl = withBasePath(nextFullPath, BASE_PATH);
+  if (replace) {
+    history.replaceState({}, '', browserUrl);
+  } else {
+    history.pushState({}, '', browserUrl);
+  }
+  if (!preserveScroll) {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }
   renderRoute();
 }
 
 function setActiveNav(key) {
   document.querySelectorAll('.nav-link').forEach((link) => {
-    link.classList.toggle('active', link.dataset.nav === key);
+    const isActive = link.dataset.nav === key;
+    link.classList.toggle('active', isActive);
+    if (isActive) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
   });
 }
+
+// ===== Zero-Broken-Image Global Fallback =====
+function createPosterPlaceholderEl(type, title, extraClass = '') {
+  const div = document.createElement('div');
+  div.className = `poster-placeholder${extraClass ? ` ${extraClass}` : ''}`;
+  div.innerHTML = `<span class="poster-placeholder-type">${esc(mediaLabel(type))}</span><span class="poster-placeholder-title">${esc(title || 'Sem título')}</span>`;
+  return div;
+}
+
+document.addEventListener(
+  'error',
+  (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement) || img.dataset.fallbackApplied) return;
+    img.dataset.fallbackApplied = '1';
+
+    if (img.classList.contains('hero-backdrop') || img.classList.contains('detail-backdrop') || img.classList.contains('watch-logo')) {
+      img.style.display = 'none';
+      return;
+    }
+
+    if (img.classList.contains('poster-img') || img.classList.contains('detail-poster') || img.classList.contains('hero-poster')) {
+      const extra = img.classList.contains('detail-poster')
+        ? 'detail-poster'
+        : img.classList.contains('hero-poster')
+          ? 'hero-poster'
+          : '';
+      const ph = createPosterPlaceholderEl(img.dataset.fallbackType || 'movie', img.dataset.fallbackTitle || img.alt, extra);
+      img.replaceWith(ph);
+      return;
+    }
+
+    if (img.classList.contains('torrent-thumb') || img.classList.contains('season-poster')) {
+      const div = document.createElement('div');
+      div.className = img.classList.contains('season-poster') ? 'season-poster torrent-thumb-empty' : 'torrent-thumb-empty';
+      div.textContent = img.dataset.fallbackBadge || (img.dataset.fallbackType === 'tv' ? 'TV' : 'Filme');
+      img.replaceWith(div);
+      return;
+    }
+
+    if (img.classList.contains('search-popover-thumb')) {
+      const div = document.createElement('div');
+      div.className = 'search-popover-thumb-empty';
+      div.textContent = img.dataset.fallbackType === 'tv' ? 'TV' : 'F';
+      img.replaceWith(div);
+      return;
+    }
+
+    if (img.classList.contains('cast-avatar')) {
+      const div = document.createElement('div');
+      div.className = 'cast-avatar-empty';
+      div.textContent = (img.alt || '?').slice(0, 2).toUpperCase();
+      img.replaceWith(div);
+    }
+  },
+  true
+);
 
 // ===== Shared UI Renderers =====
 function renderPosterCard(item) {
   const type = item.item_type === 'tv' ? 'tv' : 'movie';
-  const route = `/titulo/${type}/${encodeURIComponent(item.tmdb_id)}`;
+  const href = `/titulo/${type}/${encodeURIComponent(item.tmdb_id)}`;
   const poster = item.poster_url ? toThumb(item.poster_url, 'w342') : '';
   const rating = Number(item.vote_average || 0);
   const torrentCount = Number(item.torrent_count || 0);
@@ -1035,11 +292,11 @@ function renderPosterCard(item) {
       : `<span class="poster-torrents">Sem torrent</span>`;
 
   return `
-    <a href="${esc(routeHref(route))}" class="poster-card" data-route="${esc(route)}" data-link>
+    <a href="${href}" class="poster-card" data-link>
       <div class="poster-frame">
         ${
           poster
-            ? `<img class="poster-img" src="${esc(poster)}" alt="${esc(item.title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+            ? `<img class="poster-img" src="${esc(poster)}" alt="" data-fallback-type="${type}" data-fallback-title="${esc(item.title)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
             : `<div class="poster-placeholder">
                  <span class="poster-placeholder-type">${mediaLabel(type)}</span>
                  <span class="poster-placeholder-title">${esc(item.title)}</span>
@@ -1057,59 +314,59 @@ function renderPosterCard(item) {
   `;
 }
 
-function renderTorrentRow(item, { showThumb = true } = {}) {
+function renderTorrentRow(item, { showThumb = true, showTitleLink = true } = {}) {
   const type = item.item_type === 'tv' ? 'tv' : 'movie';
-  const titleRoute = item.tmdb_id ? `/titulo/${type}/${encodeURIComponent(item.tmdb_id)}` : '';
+  const titleHref = item.tmdb_id ? `/titulo/${type}/${encodeURIComponent(item.tmdb_id)}` : '';
   const thumb = item.poster_url ? toThumb(item.poster_url, 'w185') : '';
   const sizeStr = fmtBytes(item.size_bytes);
   const timeStr = fmtRelativeDate(item.inserted_at);
+  const langStr = formatLanguageLabel(item.languages);
   const tags = Array.isArray(item.quality_tags) ? item.quality_tags.slice(0, 4).join(' · ') : '';
   const seasonsStr =
     Array.isArray(item.seasons) && item.seasons.length > 0
       ? item.seasons.map((s) => `T${String(s).padStart(2, '0')}`).join(', ')
       : '';
-  const seeds = Number(item.num_seeds || 0);
-  const peers = Number(item.num_peers || 0);
 
   const metaItems = [];
-  const langBadge = formatLanguageBadge(item);
-  if (langBadge) {
-    metaItems.push(`<span class="torrent-lang-badge ${langBadge.isBr ? 'is-br' : ''}">${esc(langBadge.label)}</span>`);
-  }
   if (item.provider_label) metaItems.push(esc(item.provider_label));
   if (seasonsStr) metaItems.push(esc(seasonsStr));
-  if (sizeStr) metaItems.push(esc(sizeStr));
-  if (seeds > 0 || peers > 0) {
-    metaItems.push(
-      `<span class="torrent-seeds">↑ ${fmtNumber(seeds)}${peers > 0 ? ` · ↓ ${fmtNumber(peers)}` : ''}</span>`
-    );
-  }
+  if (sizeStr) metaItems.push(`<span class="torrent-size">${esc(sizeStr)}</span>`);
   if (tags) metaItems.push(`<span class="torrent-quality">${esc(tags)}</span>`);
+  if (langStr) metaItems.push(esc(langStr));
   if (timeStr) metaItems.push(esc(timeStr));
 
-  const thumbHtml = showThumb
-    ? thumb
-      ? `<img class="torrent-thumb" src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
-      : `<div class="torrent-thumb-empty">${type === 'tv' ? 'TV' : 'FILME'}</div>`
+  let thumbHtml = '';
+  if (showThumb) {
+    const innerThumb = thumb
+      ? `<img class="torrent-thumb" src="${esc(thumb)}" alt="" data-fallback-type="${type}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+      : `<div class="torrent-thumb-empty">${type === 'tv' ? 'TV' : 'Filme'}</div>`;
+    thumbHtml = titleHref
+      ? `<a href="${titleHref}" class="torrent-thumb-link" data-link tabindex="-1" aria-hidden="true">${innerThumb}</a>`
+      : innerThumb;
+  }
+
+  const releaseLabel = item.release_name || item.title || 'Release';
+  const shortAria = releaseLabel.slice(0, 64);
+
+  const headingHtml = showTitleLink
+    ? titleHref
+      ? `<a href="${titleHref}" class="torrent-title-link" data-link>${esc(item.title)}${item.year ? ` (${esc(item.year)})` : ''}</a>`
+      : `<div class="torrent-title-link">${esc(item.title)}</div>`
     : '';
 
   return `
     <div class="torrent-row ${showThumb ? '' : 'no-thumb'}">
       ${thumbHtml}
       <div class="torrent-main">
-        ${
-          titleRoute
-            ? `<a href="${esc(routeHref(titleRoute))}" class="torrent-title-link" data-route="${esc(titleRoute)}" data-link>${esc(item.title)}${item.year ? ` (${esc(item.year)})` : ''}</a>`
-            : `<div class="torrent-title-link">${esc(item.title)}</div>`
-        }
-        <div class="torrent-release">${esc(item.release_name)}</div>
-        <div class="torrent-meta">${metaItems.join(' <span class="meta-dot">·</span> ')}</div>
+        ${headingHtml}
+        <div class="torrent-release ${showTitleLink ? '' : 'is-primary'}">${esc(releaseLabel)}</div>
+        <div class="torrent-meta">${metaItems.join(' <span class="meta-dot" aria-hidden="true">·</span> ')}</div>
       </div>
       <div class="torrent-actions">
         ${
           item.magnet_uri
-            ? `<a href="${esc(item.magnet_uri)}" class="btn btn-primary btn-sm">Magnet</a>
-               <button type="button" class="btn btn-ghost btn-sm" data-copy-magnet="${esc(item.magnet_uri)}">Copiar</button>`
+            ? `<a href="${esc(item.magnet_uri)}" class="btn btn-primary btn-sm" aria-label="Abrir magnet de ${esc(shortAria)}">Magnet</a>
+               <button type="button" class="btn btn-ghost btn-sm" data-copy-magnet="${esc(item.magnet_uri)}" aria-label="Copiar magnet de ${esc(shortAria)}">Copiar</button>`
             : ''
         }
       </div>
@@ -1119,13 +376,23 @@ function renderTorrentRow(item, { showThumb = true } = {}) {
 
 function renderPagination({ page, totalPages, onPageHref }) {
   if (totalPages <= 1) return '';
-  const prevRoute = page > 1 ? onPageHref(page - 1) : '';
-  const nextRoute = page < totalPages ? onPageHref(page + 1) : '';
+  const prevHref = page > 1 ? onPageHref(page - 1) : '';
+  const nextHref = page < totalPages ? onPageHref(page + 1) : '';
+  const pages = buildPaginationPages(page, totalPages);
+
   return `
     <nav class="pagination" aria-label="Paginação">
-      ${prevRoute ? `<a href="${esc(routeHref(prevRoute))}" class="btn btn-ghost btn-sm" data-route="${esc(prevRoute)}" data-link>← Anterior</a>` : `<button class="btn btn-ghost btn-sm" disabled>← Anterior</button>`}
-      <span class="pagination-info">Página ${fmtNumber(page)} de ${fmtNumber(totalPages)}</span>
-      ${nextRoute ? `<a href="${esc(routeHref(nextRoute))}" class="btn btn-ghost btn-sm" data-route="${esc(nextRoute)}" data-link>Próxima →</a>` : `<button class="btn btn-ghost btn-sm" disabled>Próxima →</button>`}
+      ${prevHref ? `<a href="${esc(prevHref)}" class="btn btn-ghost btn-sm" data-link>← Anterior</a>` : `<button type="button" class="btn btn-ghost btn-sm" disabled>← Anterior</button>`}
+      <div class="pagination-pages">
+        ${pages
+          .map((p) => {
+            if (p === 'ellipsis') return `<span class="page-ellipsis" aria-hidden="true">…</span>`;
+            if (p === page) return `<span class="page-btn active" aria-current="page">${fmtNumber(p)}</span>`;
+            return `<a href="${esc(onPageHref(p))}" class="page-btn" data-link aria-label="Página ${p}">${fmtNumber(p)}</a>`;
+          })
+          .join('')}
+      </div>
+      ${nextHref ? `<a href="${esc(nextHref)}" class="btn btn-ghost btn-sm" data-link>Próxima →</a>` : `<button type="button" class="btn btn-ghost btn-sm" disabled>Próxima →</button>`}
     </nav>
   `;
 }
@@ -1133,73 +400,122 @@ function renderPagination({ page, totalPages, onPageHref }) {
 function renderLoadingGrid(count = 12) {
   return `
     <div class="container section">
-      <div class="skeleton-grid">
+      <div class="skeleton-grid" aria-busy="true" aria-label="Carregando catálogo">
         ${Array.from({ length: count }, () => '<div class="skeleton-card"></div>').join('')}
       </div>
     </div>
   `;
 }
 
+function renderLoadingTorrentList(count = 8) {
+  return `
+    <div class="container section">
+      <div class="skeleton-torrent-list" aria-busy="true" aria-label="Carregando torrents">
+        ${Array.from({ length: count }, () => '<div class="skeleton-torrent-row"></div>').join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderYearOptions(selectedYear) {
+  const currentYear = new Date().getFullYear();
+  const years = [];
+  for (let y = currentYear; y >= 1980; y--) {
+    years.push(String(y));
+  }
+  return years
+    .map((y) => `<option value="${y}" ${y === selectedYear ? 'selected' : ''}>${y}</option>`)
+    .join('');
+}
+
 // ===== Views =====
-async function renderHome(signal) {
+function renderHeroMarkup(item, spotlights, activeIdx) {
+  if (!item) return '';
+  const fType = item.item_type === 'tv' ? 'tv' : 'movie';
+  const fHref = `/titulo/${fType}/${encodeURIComponent(item.tmdb_id)}`;
+  const fMeta = [mediaLabel(fType)];
+  if (item.year) fMeta.push(esc(item.year));
+  if (item.vote_average > 0) fMeta.push(`<span class="star-rating">★ ${Number(item.vote_average).toFixed(1)}</span>`);
+  if (item.torrent_count > 0) fMeta.push(`${item.torrent_count} ${item.torrent_count === 1 ? 'torrent' : 'torrents'}`);
+
+  const switcherHtml =
+    spotlights.length > 1
+      ? `
+        <div class="hero-switcher" role="group" aria-label="Alternar destaque">
+          ${spotlights
+            .map(
+              (sp, i) => `
+            <button
+              type="button"
+              class="hero-switch-btn ${i === activeIdx ? 'active' : ''}"
+              data-hero-index="${i}"
+              aria-label="Destaque ${i + 1}: ${esc(sp.title)}"
+              aria-pressed="${i === activeIdx ? 'true' : 'false'}"
+            >${i + 1}</button>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  return `
+    ${item.backdrop_url ? `<img class="hero-backdrop" src="${esc(item.backdrop_url)}" alt="" fetchpriority="high" referrerpolicy="no-referrer">` : ''}
+    <div class="hero-scrim" aria-hidden="true"></div>
+    <div class="hero-inner">
+      ${
+        item.poster_url
+          ? `<a href="${fHref}" class="hero-poster-link" data-link tabindex="-1" aria-hidden="true">
+               <img class="hero-poster" src="${esc(toThumb(item.poster_url, 'w342'))}" alt="" data-fallback-type="${fType}" data-fallback-title="${esc(item.title)}" fetchpriority="high" referrerpolicy="no-referrer">
+             </a>`
+          : '<div></div>'
+      }
+      <div class="hero-content">
+        <div class="hero-kicker">Em destaque</div>
+        <h1 class="hero-title">${esc(item.title)}</h1>
+        <div class="hero-meta">${fMeta.join('<span class="meta-dot" aria-hidden="true">·</span>')}</div>
+        ${item.overview ? `<p class="hero-overview">${esc(item.overview)}</p>` : ''}
+        <div class="hero-bottom-bar">
+          <div class="hero-actions">
+            <a href="${fHref}" class="btn btn-primary" data-link>${item.torrent_count > 0 ? `Ver ${item.torrent_count} ${item.torrent_count === 1 ? 'torrent' : 'torrents'}` : 'Ver detalhes'}</a>
+            <a href="/filmes" class="btn btn-ghost" data-link>Explorar catálogo</a>
+          </div>
+          ${switcherHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function renderHome(signal, { bypassCache = false } = {}) {
   setActiveNav('home');
   document.title = 'BeTor Catálogo — Todos os Filmes, Séries e Torrents';
   rootEl.innerHTML = `<div class="skeleton-hero"></div>${renderLoadingGrid(12)}`;
 
-  const data = await fetchJSON('/v1/catalog/home', { signal });
-  const featured = data.featured;
+  const data = await fetchJSON('/v1/catalog/home', { signal, useCache: !bypassCache });
+  const spotlights = selectHeroSpotlights(data, 4);
+  let heroIndex = 0;
+
   const stats = data.stats || {};
   const trending = Array.isArray(data.trending) ? data.trending : [];
   const recentMovies = Array.isArray(data.recent_movies) ? data.recent_movies : [];
   const recentSeries = Array.isArray(data.recent_series) ? data.recent_series : [];
   const recentTorrents = Array.isArray(data.recent_torrents) ? data.recent_torrents.slice(0, 8) : [];
 
-  let heroHtml = '';
-  if (featured) {
-    const fType = featured.item_type === 'tv' ? 'tv' : 'movie';
-    const fHref = `/titulo/${fType}/${encodeURIComponent(featured.tmdb_id)}`;
-    const fMeta = [mediaLabel(fType)];
-    if (featured.year) fMeta.push(esc(featured.year));
-    if (featured.vote_average > 0) fMeta.push(`<span class="star-rating">★ ${Number(featured.vote_average).toFixed(1)}</span>`);
-    if (featured.torrent_count > 0) fMeta.push(`${featured.torrent_count} ${featured.torrent_count === 1 ? 'torrent' : 'torrents'}`);
-
-    heroHtml = `
-      <section class="hero">
-        ${featured.backdrop_url ? `<img class="hero-backdrop" src="${esc(featured.backdrop_url)}" alt="" fetchpriority="high" referrerpolicy="no-referrer">` : ''}
-        <div class="hero-scrim" aria-hidden="true"></div>
-        <div class="hero-inner">
-          ${featured.poster_url ? `<img class="hero-poster" src="${esc(toThumb(featured.poster_url, 'w342'))}" alt="${esc(featured.title)}" fetchpriority="high" referrerpolicy="no-referrer">` : '<div></div>'}
-          <div>
-            <div class="hero-kicker">Em destaque</div>
-            <h1 class="hero-title">${esc(featured.title)}</h1>
-            <div class="hero-meta">${fMeta.join('<span class="meta-dot">·</span>')}</div>
-            ${featured.overview ? `<p class="hero-overview">${esc(featured.overview)}</p>` : ''}
-            <div class="hero-actions">
-              <a href="${esc(routeHref(fHref))}" class="btn btn-primary" data-route="${esc(fHref)}" data-link>Ver detalhes</a>
-              <a href="${esc(routeHref('/filmes'))}" class="btn btn-ghost" data-route="/filmes" data-link>Explorar catálogo</a>
-            </div>
-          </div>
-        </div>
-      </section>
-    `;
-  }
-
   const statsHtml = `
     <div class="stats-strip">
       <div class="stats-strip-inner">
         <span class="stat-item"><strong class="stat-num">${fmtNumber(stats.total_torrents)}</strong> torrents indexados</span>
-        <span class="meta-dot">·</span>
+        <span class="meta-dot" aria-hidden="true">·</span>
         <span class="stat-item"><strong class="stat-num">${fmtNumber(stats.unique_titles)}</strong> títulos com magnet</span>
-        <span class="meta-dot">·</span>
-        <span class="stat-item">${stats.tmdb_enabled ? '<strong>Catálogo completo</strong> TMDB' : 'Catálogo BeTor'}</span>
-        <span class="meta-dot">·</span>
+        <span class="meta-dot" aria-hidden="true">·</span>
+        <span class="stat-item">${stats.tmdb_enabled ? (IS_STATIC_MODE ? '<strong>Metadados</strong> TMDB' : '<strong>Catálogo completo</strong> TMDB') : 'Catálogo BeTor'}</span>
+        <span class="meta-dot" aria-hidden="true">·</span>
         <span class="stat-item"><strong class="stat-num">${fmtNumber((data.providers || []).length)}</strong> provedores</span>
       </div>
     </div>
   `;
 
   rootEl.innerHTML = `
-    ${heroHtml}
+    ${spotlights.length > 0 ? `<section class="hero" id="home-hero">${renderHeroMarkup(spotlights[0], spotlights, 0)}</section>` : ''}
     ${statsHtml}
 
     ${
@@ -1212,7 +528,7 @@ async function renderHome(signal) {
               <h2 class="section-title">Em alta com torrent</h2>
               <p class="section-sub">Os filmes e séries mais populares já lançados e disponíveis para download</p>
             </div>
-            <a href="${esc(routeHref('/filmes'))}" class="section-link" data-route="/filmes" data-link>Explorar todos →</a>
+            <a href="/filmes" class="section-link" data-link>Explorar todos →</a>
           </div>
           <div class="poster-grid">
             ${trending.map(renderPosterCard).join('')}
@@ -1232,7 +548,7 @@ async function renderHome(signal) {
               <h2 class="section-title">Filmes recentes com torrent</h2>
               <p class="section-sub">Lançamentos recém-indexados prontos para download via magnet</p>
             </div>
-            <a href="${esc(routeHref('/filmes?source=torrents'))}" class="section-link" data-route="/filmes?source=torrents" data-link>Ver filmes com torrent →</a>
+            <a href="/filmes?source=torrents" class="section-link" data-link>Ver filmes com torrent →</a>
           </div>
           <div class="poster-grid">
             ${recentMovies.map(renderPosterCard).join('')}
@@ -1252,7 +568,7 @@ async function renderHome(signal) {
               <h2 class="section-title">Séries recentes com torrent</h2>
               <p class="section-sub">Episódios e temporadas completas atualizadas no índice BeTor</p>
             </div>
-            <a href="${esc(routeHref('/series?source=torrents'))}" class="section-link" data-route="/series?source=torrents" data-link>Ver séries com torrent →</a>
+            <a href="/series?source=torrents" class="section-link" data-link>Ver séries com torrent →</a>
           </div>
           <div class="poster-grid">
             ${recentSeries.map(renderPosterCard).join('')}
@@ -1272,19 +588,31 @@ async function renderHome(signal) {
               <h2 class="section-title">Últimos releases indexados</h2>
               <p class="section-sub">Links magnet adicionados recentemente pelos provedores</p>
             </div>
-            <a href="${esc(routeHref('/torrents'))}" class="section-link" data-route="/torrents" data-link>Ver todos os torrents →</a>
+            <a href="/torrents" class="section-link" data-link>Ver todos os torrents →</a>
           </div>
           <div class="torrent-list">
-            ${recentTorrents.map((t) => renderTorrentRow(t, { showThumb: true })).join('')}
+            ${recentTorrents.map((t) => renderTorrentRow(t, { showThumb: true, showTitleLink: true })).join('')}
           </div>
         </div>
       </section>`
         : ''
     }
   `;
+
+  const heroEl = document.getElementById('home-hero');
+  if (heroEl && spotlights.length > 1) {
+    heroEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-hero-index]');
+      if (!btn) return;
+      const nextIdx = Number(btn.dataset.heroIndex);
+      if (Number.isNaN(nextIdx) || nextIdx === heroIndex || !spotlights[nextIdx]) return;
+      heroIndex = nextIdx;
+      heroEl.innerHTML = renderHeroMarkup(spotlights[heroIndex], spotlights, heroIndex);
+    });
+  }
 }
 
-async function renderBrowse(itemType, params, signal) {
+async function renderBrowse(itemType, params, signal, { bypassCache = false, softTransition = false } = {}) {
   const isTV = itemType === 'tv';
   setActiveNav(isTV ? 'series' : 'movies');
   const basePath = isTV ? '/series' : '/filmes';
@@ -1292,13 +620,19 @@ async function renderBrowse(itemType, params, signal) {
   document.title = `${titleText} — BeTor Catálogo`;
 
   const genre = params.get('genre') || '';
-  const source = params.get('source') === 'all' || genre ? 'all' : 'torrents';
+  const year = params.get('year') || '';
+  const source = params.get('source') === 'all' || genre || year ? 'all' : 'torrents';
   const sort = params.get('sort') || (source === 'all' ? 'popular' : 'recent');
   const provider = params.get('provider') || '';
   const language = params.get('language') || '';
   const page = Math.max(1, Number.parseInt(params.get('page') || '1', 10) || 1);
 
-  rootEl.innerHTML = renderLoadingGrid(18);
+  const existingGrid = softTransition ? rootEl.querySelector('.poster-grid') : null;
+  if (existingGrid) {
+    existingGrid.classList.add('is-loading');
+  } else {
+    rootEl.innerHTML = renderLoadingGrid(18);
+  }
 
   const qs = new URLSearchParams();
   qs.set('item_type', itemType);
@@ -1306,11 +640,12 @@ async function renderBrowse(itemType, params, signal) {
   qs.set('source', source);
   if (sort) qs.set('sort', sort);
   if (genre && source === 'all') qs.set('genre', genre);
+  if (year && source === 'all') qs.set('year', year);
   if (provider && source === 'torrents') qs.set('provider', provider);
   if (language && source === 'torrents') qs.set('language', language);
 
   const [data, genres, providers] = await Promise.all([
-    fetchJSON(`/v1/catalog/titles?${qs.toString()}`, { signal }),
+    fetchJSON(`/v1/catalog/titles?${qs.toString()}`, { signal, useCache: !bypassCache }),
     loadGenres(itemType),
     loadProviders(),
   ]);
@@ -1320,18 +655,25 @@ async function renderBrowse(itemType, params, signal) {
   const total = Number(data.total || 0);
   const totalPages = Number(data.total_pages || Math.max(1, Math.ceil(total / (data.size || 24))));
 
+  const hasActiveFilters =
+    activeSource === 'all'
+      ? Boolean(genre || year || (sort && sort !== 'popular'))
+      : Boolean(provider || language || (sort && sort !== 'recent'));
+
   const buildUrl = (overrides = {}) => {
     const next = new URLSearchParams();
     const s = overrides.source ?? activeSource;
     const g = overrides.genre ?? (s === 'all' ? genre : '');
+    const y = overrides.year ?? (s === 'all' ? year : '');
     const defaultSort = s === 'all' ? 'popular' : 'recent';
     const so = overrides.sort ?? (overrides.source && overrides.source !== activeSource ? defaultSort : sort);
     const pr = overrides.provider ?? provider;
     const la = overrides.language ?? language;
     const pg = overrides.page ?? 1;
-    if (s === 'all') next.set('source', 'all');
     if (s === 'all') {
+      next.set('source', 'all');
       if (g) next.set('genre', g);
+      if (y) next.set('year', y);
       if (so && so !== 'popular') next.set('sort', so);
     } else {
       if (so && so !== 'recent') next.set('sort', so);
@@ -1342,6 +684,8 @@ async function renderBrowse(itemType, params, signal) {
     const qStr = next.toString();
     return qStr ? `${basePath}?${qStr}` : basePath;
   };
+
+  const resetHref = activeSource === 'all' ? `${basePath}?source=all` : basePath;
 
   rootEl.innerHTML = `
     <div class="page-header">
@@ -1357,10 +701,10 @@ async function renderBrowse(itemType, params, signal) {
 
         <div class="filter-bar">
           <div class="segmented" role="tablist" aria-label="Fonte do catálogo">
-            <button type="button" class="seg-btn ${activeSource === 'torrents' ? 'active' : ''}" data-browse-source="torrents">Com Torrents</button>
+            <button type="button" role="tab" aria-selected="${activeSource === 'torrents' ? 'true' : 'false'}" class="seg-btn ${activeSource === 'torrents' ? 'active' : ''}" data-browse-source="torrents">Com Torrents</button>
             ${
-              data.tmdb_enabled
-                ? `<button type="button" class="seg-btn ${activeSource === 'all' ? 'active' : ''}" data-browse-source="all">Explorar TMDB (Lançados)</button>`
+              !IS_STATIC_MODE && data.tmdb_enabled
+                ? `<button type="button" role="tab" aria-selected="${activeSource === 'all' ? 'true' : 'false'}" class="seg-btn ${activeSource === 'all' ? 'active' : ''}" data-browse-source="all">Explorar TMDB (Lançados)</button>`
                 : ''
             }
           </div>
@@ -1372,6 +716,10 @@ async function renderBrowse(itemType, params, signal) {
                   <select class="select-control" id="filter-genre" aria-label="Filtrar por gênero">
                     <option value="">Todos os gêneros</option>
                     ${genres.map((g) => `<option value="${esc(g.id)}" ${g.id === genre ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}
+                  </select>
+                  <select class="select-control" id="filter-year" aria-label="Filtrar por ano">
+                    <option value="">Todos os anos</option>
+                    ${renderYearOptions(year)}
                   </select>
                   <select class="select-control" id="filter-sort" aria-label="Ordenar por">
                     <option value="popular" ${sort === 'popular' ? 'selected' : ''}>Mais populares</option>
@@ -1395,6 +743,11 @@ async function renderBrowse(itemType, params, signal) {
                   </select>
                 `
             }
+            ${
+              hasActiveFilters
+                ? `<a href="${esc(resetHref)}" class="btn btn-subtle btn-sm" data-link>Limpar filtros</a>`
+                : ''
+            }
           </div>
         </div>
       </div>
@@ -1411,7 +764,12 @@ async function renderBrowse(itemType, params, signal) {
             : `
               <div class="empty-box">
                 <h2 class="empty-title">Nenhum título encontrado</h2>
-                <p class="empty-desc">Tente remover algum filtro ou explorar outros provedores.</p>
+                <p class="empty-desc">Tente remover algum filtro ou explorar outros provedores e categorias.</p>
+                ${
+                  hasActiveFilters
+                    ? `<div class="empty-actions"><a href="${esc(resetHref)}" class="btn btn-primary" data-link>Limpar filtros</a></div>`
+                    : ''
+                }
               </div>
             `
         }
@@ -1421,12 +779,15 @@ async function renderBrowse(itemType, params, signal) {
 
   rootEl.querySelectorAll('[data-browse-source]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      navigate(buildUrl({ source: btn.dataset.browseSource, genre: '', page: 1 }));
+      navigate(buildUrl({ source: btn.dataset.browseSource, genre: '', year: '', page: 1 }));
     });
   });
 
   const genreSel = document.getElementById('filter-genre');
   if (genreSel) genreSel.addEventListener('change', () => navigate(buildUrl({ source: 'all', genre: genreSel.value, page: 1 })));
+
+  const yearSel = document.getElementById('filter-year');
+  if (yearSel) yearSel.addEventListener('change', () => navigate(buildUrl({ source: 'all', year: yearSel.value, page: 1 })));
 
   const sortSel = document.getElementById('filter-sort');
   if (sortSel) sortSel.addEventListener('change', () => navigate(buildUrl({ sort: sortSel.value, page: 1 })));
@@ -1438,7 +799,7 @@ async function renderBrowse(itemType, params, signal) {
   if (langSel) langSel.addEventListener('change', () => navigate(buildUrl({ source: 'torrents', language: langSel.value, page: 1 })));
 }
 
-async function renderTorrents(params, signal) {
+async function renderTorrents(params, signal, { bypassCache = false, softTransition = false } = {}) {
   setActiveNav('torrents');
   document.title = 'Torrents — BeTor Catálogo';
 
@@ -1448,7 +809,12 @@ async function renderTorrents(params, signal) {
   const language = params.get('language') || '';
   const page = Math.max(1, Number.parseInt(params.get('page') || '1', 10) || 1);
 
-  rootEl.innerHTML = renderLoadingGrid(6);
+  const existingList = softTransition ? rootEl.querySelector('.torrent-list') : null;
+  if (existingList) {
+    existingList.classList.add('is-loading');
+  } else {
+    rootEl.innerHTML = renderLoadingTorrentList(8);
+  }
 
   const qs = new URLSearchParams();
   qs.set('page', String(page));
@@ -1459,13 +825,14 @@ async function renderTorrents(params, signal) {
   if (language) qs.set('language', language);
 
   const [data, providers] = await Promise.all([
-    fetchJSON(`/v1/catalog/torrents?${qs.toString()}`, { signal }),
+    fetchJSON(`/v1/catalog/torrents?${qs.toString()}`, { signal, useCache: !bypassCache }),
     loadProviders(),
   ]);
 
   const items = data.items || [];
   const total = Number(data.total || 0);
   const totalPages = Math.max(1, Math.ceil(total / (data.size || 24)));
+  const hasFilters = Boolean(q || itemType || provider || language);
 
   const buildUrl = (overrides = {}) => {
     const next = new URLSearchParams();
@@ -1487,26 +854,34 @@ async function renderTorrents(params, signal) {
     <div class="page-header">
       <div class="container">
         <h1 class="page-title">Torrents Indexados</h1>
-        <p class="page-subtitle">${fmtNumber(total)} releases disponíveis com link magnet direto</p>
+        <p class="page-subtitle">${fmtNumber(total)} ${total === 1 ? 'release disponível' : 'releases disponíveis'} com link magnet direto</p>
 
         <div class="filter-bar">
-          <div class="segmented">
-            <button type="button" class="seg-btn ${!itemType ? 'active' : ''}" data-t-type="">Todos</button>
-            <button type="button" class="seg-btn ${itemType === 'movie' ? 'active' : ''}" data-t-type="movie">Filmes</button>
-            <button type="button" class="seg-btn ${itemType === 'tv' ? 'active' : ''}" data-t-type="tv">Séries</button>
+          <div class="segmented" role="tablist" aria-label="Tipo de mídia">
+            <button type="button" role="tab" aria-selected="${!itemType ? 'true' : 'false'}" class="seg-btn ${!itemType ? 'active' : ''}" data-t-type="">Todos</button>
+            <button type="button" role="tab" aria-selected="${itemType === 'movie' ? 'true' : 'false'}" class="seg-btn ${itemType === 'movie' ? 'active' : ''}" data-t-type="movie">Filmes</button>
+            <button type="button" role="tab" aria-selected="${itemType === 'tv' ? 'true' : 'false'}" class="seg-btn ${itemType === 'tv' ? 'active' : ''}" data-t-type="tv">Séries</button>
           </div>
 
           <div class="filter-controls">
-            <input type="search" id="torrents-q" class="input-control" placeholder="Filtrar release, IMDb..." value="${esc(q)}">
-            <select class="select-control" id="torrents-provider" aria-label="Provedor">
+            <form class="inline-search-group" id="torrents-q-form" role="search">
+              <input type="text" inputmode="search" id="torrents-q" class="input-control" placeholder="Filtrar release, IMDb..." aria-label="Filtrar releases por nome ou IMDb" value="${esc(q)}">
+              <button type="submit" class="btn btn-ghost btn-sm">Filtrar</button>
+            </form>
+            <select class="select-control" id="torrents-provider" aria-label="Filtrar por provedor">
               <option value="">Todos os provedores</option>
               ${providers.map((p) => `<option value="${esc(p.slug)}" ${p.slug === provider ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}
             </select>
-            <select class="select-control" id="torrents-lang" aria-label="Idioma">
+            <select class="select-control" id="torrents-lang" aria-label="Filtrar por idioma">
               <option value="">Todos os idiomas</option>
               <option value="pt" ${language === 'pt' ? 'selected' : ''}>Português / Dublado</option>
               <option value="en" ${language === 'en' ? 'selected' : ''}>Inglês</option>
             </select>
+            ${
+              hasFilters
+                ? `<a href="/torrents" class="btn btn-subtle btn-sm" data-link>Limpar filtros</a>`
+                : ''
+            }
           </div>
         </div>
       </div>
@@ -1517,13 +892,18 @@ async function renderTorrents(params, signal) {
         ${
           items.length > 0
             ? `
-              <div class="torrent-list">${items.map((t) => renderTorrentRow(t, { showThumb: true })).join('')}</div>
+              <div class="torrent-list">${items.map((t) => renderTorrentRow(t, { showThumb: true, showTitleLink: true })).join('')}</div>
               ${renderPagination({ page, totalPages, onPageHref: (p) => buildUrl({ page: p }) })}
             `
             : `
               <div class="empty-box">
                 <h2 class="empty-title">Nenhum torrent encontrado</h2>
                 <p class="empty-desc">Nenhum release corresponde aos filtros atuais.</p>
+                ${
+                  hasFilters
+                    ? `<div class="empty-actions"><a href="/torrents" class="btn btn-primary" data-link>Limpar filtros</a></div>`
+                    : ''
+                }
               </div>
             `
         }
@@ -1535,13 +915,12 @@ async function renderTorrents(params, signal) {
     btn.addEventListener('click', () => navigate(buildUrl({ item_type: btn.dataset.tType, page: 1 })));
   });
 
+  const qForm = document.getElementById('torrents-q-form');
   const qInput = document.getElementById('torrents-q');
-  if (qInput) {
-    qInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        navigate(buildUrl({ q: qInput.value.trim(), page: 1 }));
-      }
+  if (qForm && qInput) {
+    qForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      navigate(buildUrl({ q: qInput.value.trim(), page: 1 }));
     });
   }
   const provSel = document.getElementById('torrents-provider');
@@ -1550,7 +929,7 @@ async function renderTorrents(params, signal) {
   if (langSel) langSel.addEventListener('change', () => navigate(buildUrl({ language: langSel.value, page: 1 })));
 }
 
-async function renderSearch(params, signal) {
+async function renderSearch(params, signal, { bypassCache = false, softTransition = false } = {}) {
   setActiveNav('');
   const q = (params.get('q') || '').trim();
   const itemType = params.get('item_type') || '';
@@ -1558,6 +937,7 @@ async function renderSearch(params, signal) {
   const page = Math.max(1, Number.parseInt(params.get('page') || '1', 10) || 1);
 
   searchInput.value = q;
+  syncSearchInputUI();
   document.title = q ? `Busca: ${q} — BeTor Catálogo` : 'Buscar — BeTor Catálogo';
 
   if (!q) {
@@ -1565,14 +945,33 @@ async function renderSearch(params, signal) {
       <div class="page-header">
         <div class="container">
           <h1 class="page-title">Buscar no catálogo</h1>
-          <p class="page-subtitle">Digite o nome de qualquer filme, série, desenho, anime ou código IMDb/TMDB na barra acima.</p>
+          <p class="page-subtitle">Digite o nome de qualquer filme, série, anime ou código IMDb/TMDB para pesquisar.</p>
+          <form class="search-hero-form" id="search-page-form" role="search">
+            <input type="text" inputmode="search" id="search-page-input" class="input-control" placeholder="Ex: Duna, Dexter, tt15239678..." aria-label="Termo de busca">
+            <button type="submit" class="btn btn-primary">Buscar</button>
+          </form>
         </div>
       </div>
     `;
+    const form = document.getElementById('search-page-form');
+    const inp = document.getElementById('search-page-input');
+    if (form && inp) {
+      inp.focus();
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const term = inp.value.trim();
+        if (term) navigate(`/buscar?q=${encodeURIComponent(term)}`);
+      });
+    }
     return;
   }
 
-  rootEl.innerHTML = renderLoadingGrid(12);
+  const existingGrid = softTransition ? rootEl.querySelector('.poster-grid') : null;
+  if (existingGrid) {
+    existingGrid.classList.add('is-loading');
+  } else {
+    rootEl.innerHTML = renderLoadingGrid(12);
+  }
 
   const qs = new URLSearchParams();
   qs.set('q', q);
@@ -1580,7 +979,7 @@ async function renderSearch(params, signal) {
   if (itemType) qs.set('item_type', itemType);
   if (source === 'torrents') qs.set('source', 'torrents');
 
-  const data = await fetchJSON(`/v1/catalog/search?${qs.toString()}`, { signal });
+  const data = await fetchJSON(`/v1/catalog/search?${qs.toString()}`, { signal, useCache: !bypassCache });
   const titles = data.titles || [];
   const torrents = data.torrents || [];
   const totalTitles = Number(data.total_titles || titles.length);
@@ -1608,15 +1007,15 @@ async function renderSearch(params, signal) {
         </p>
 
         <div class="filter-bar">
-          <div class="segmented">
-            <button type="button" class="seg-btn ${!itemType ? 'active' : ''}" data-s-type="">Todos</button>
-            <button type="button" class="seg-btn ${itemType === 'movie' ? 'active' : ''}" data-s-type="movie">Filmes</button>
-            <button type="button" class="seg-btn ${itemType === 'tv' ? 'active' : ''}" data-s-type="tv">Séries</button>
+          <div class="segmented" role="tablist" aria-label="Filtrar por tipo">
+            <button type="button" role="tab" aria-selected="${!itemType ? 'true' : 'false'}" class="seg-btn ${!itemType ? 'active' : ''}" data-s-type="">Todos</button>
+            <button type="button" role="tab" aria-selected="${itemType === 'movie' ? 'true' : 'false'}" class="seg-btn ${itemType === 'movie' ? 'active' : ''}" data-s-type="movie">Filmes</button>
+            <button type="button" role="tab" aria-selected="${itemType === 'tv' ? 'true' : 'false'}" class="seg-btn ${itemType === 'tv' ? 'active' : ''}" data-s-type="tv">Séries</button>
           </div>
 
-          <div class="segmented">
-            <button type="button" class="seg-btn ${source === 'all' ? 'active' : ''}" data-s-source="all">Catálogo Completo</button>
-            <button type="button" class="seg-btn ${source === 'torrents' ? 'active' : ''}" data-s-source="torrents">Só com Torrents</button>
+          <div class="segmented" role="tablist" aria-label="Filtrar por disponibilidade">
+            <button type="button" role="tab" aria-selected="${source === 'all' ? 'true' : 'false'}" class="seg-btn ${source === 'all' ? 'active' : ''}" data-s-source="all">Catálogo Completo</button>
+            <button type="button" role="tab" aria-selected="${source === 'torrents' ? 'true' : 'false'}" class="seg-btn ${source === 'torrents' ? 'active' : ''}" data-s-source="torrents">Só com Torrents</button>
           </div>
         </div>
       </div>
@@ -1646,9 +1045,14 @@ async function renderSearch(params, signal) {
         <div class="container">
           <div class="section-header">
             <h2 class="section-title">Torrents encontrados (${fmtNumber(totalTorrents)})</h2>
+            ${
+              totalTorrents > torrents.length
+                ? `<a href="/torrents?q=${encodeURIComponent(q)}${itemType ? `&item_type=${encodeURIComponent(itemType)}` : ''}" class="section-link" data-link>Ver todos os ${fmtNumber(totalTorrents)} torrents →</a>`
+                : ''
+            }
           </div>
           <div class="torrent-list">
-            ${torrents.map((t) => renderTorrentRow(t, { showThumb: true })).join('')}
+            ${torrents.map((t) => renderTorrentRow(t, { showThumb: true, showTitleLink: true })).join('')}
           </div>
         </div>
       </section>`
@@ -1663,11 +1067,13 @@ async function renderSearch(params, signal) {
           <div class="empty-box">
             <h2 class="empty-title">Nenhum resultado para "${esc(q)}"</h2>
             <p class="empty-desc">Verifique a grafia ou tente buscar pelo título original ou código IMDb.</p>
-            ${
-              source === 'torrents'
-                ? `<div class="empty-actions"><a href="${esc(routeHref(buildUrl({ source: 'all', page: 1 })))}" class="btn btn-primary" data-route="${esc(buildUrl({ source: 'all', page: 1 }))}" data-link>Buscar no Catálogo Completo</a></div>`
-                : ''
-            }
+            <div class="empty-actions">
+              ${
+                source === 'torrents'
+                  ? `<a href="${esc(buildUrl({ source: 'all', page: 1 }))}" class="btn btn-primary" data-link>Buscar no Catálogo Completo</a>`
+                  : `<a href="/filmes" class="btn btn-ghost" data-link>Explorar filmes</a>`
+              }
+            </div>
           </div>
         </div>
       </section>`
@@ -1683,13 +1089,17 @@ async function renderSearch(params, signal) {
   });
 }
 
-async function renderDetail(mediaType, tmdbID, signal) {
+async function renderDetail(mediaType, tmdbID, signal, { bypassCache = false } = {}) {
   setActiveNav(mediaType === 'tv' ? 'series' : 'movies');
-  rootEl.innerHTML = `<div class="skeleton-hero"></div>${renderLoadingGrid(6)}`;
+  rootEl.innerHTML = `<div class="skeleton-hero"></div>${renderLoadingTorrentList(5)}`;
 
-  const data = await fetchJSON(`/v1/catalog/title/${encodeURIComponent(mediaType)}/${encodeURIComponent(tmdbID)}`, { signal });
+  const data = await fetchJSON(`/v1/catalog/title/${encodeURIComponent(mediaType)}/${encodeURIComponent(tmdbID)}`, {
+    signal,
+    useCache: !bypassCache,
+  });
   const t = data.title;
-  const allTorrents = sortTitleTorrents(Array.isArray(data.torrents) ? data.torrents : [], 'best');
+  const torrents = Array.isArray(data.torrents) ? data.torrents : [];
+  const seasons = Array.isArray(data.available_seasons) ? data.available_seasons : [];
   const recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
   const cast = Array.isArray(t.cast) ? t.cast : [];
   const seasonsInfo = Array.isArray(t.seasons_info) ? t.seasons_info : [];
@@ -1729,7 +1139,7 @@ async function renderDetail(mediaType, tmdbID, signal) {
                 .map(
                   (p) => `
                 <span class="watch-provider">
-                  ${p.logo_url ? `<img class="watch-logo" src="${esc(p.logo_url)}" alt="${esc(p.name)}" loading="lazy" referrerpolicy="no-referrer">` : ''}
+                  ${p.logo_url ? `<img class="watch-logo" src="${esc(p.logo_url)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
                   <span>${esc(p.name)}</span>
                 </span>`
                 )
@@ -1742,24 +1152,45 @@ async function renderDetail(mediaType, tmdbID, signal) {
     }
   }
 
-  const backHref = t.item_type === 'tv' ? '/series' : '/filmes';
+  const backTarget = describeBackTarget(previousAppPath, t.item_type);
+  const seasonCounts = countTorrentsBySeason(torrents, seasons);
+  const availableQualities = extractAvailableQualities(torrents);
+  const availableProviders = [];
+  const provSeen = new Set();
+  for (const item of torrents) {
+    if (item.provider_slug && !provSeen.has(item.provider_slug)) {
+      provSeen.add(item.provider_slug);
+      availableProviders.push({ slug: item.provider_slug, label: item.provider_label || item.provider_slug });
+    }
+  }
+  availableProviders.sort((a, b) => a.label.localeCompare(b.label));
+
+  const detailState = {
+    season: 'all',
+    quality: '',
+    provider: '',
+    language: '',
+    query: '',
+    sort: 'recent',
+    visibleLimit: DETAIL_TORRENTS_INITIAL,
+  };
 
   rootEl.innerHTML = `
     <section class="detail-hero">
       ${t.backdrop_url ? `<img class="detail-backdrop" src="${esc(t.backdrop_url)}" alt="" fetchpriority="high" referrerpolicy="no-referrer">` : ''}
       <div class="detail-scrim" aria-hidden="true"></div>
       <div class="detail-hero-inner">
-        <a href="${esc(routeHref(backHref))}" class="back-link" data-route="${esc(backHref)}" data-link>← Voltar para ${t.item_type === 'tv' ? 'Séries' : 'Filmes'}</a>
+        <a href="${esc(backTarget.href)}" class="back-link" data-link>← ${esc(backTarget.label)}</a>
         <div class="detail-grid">
           ${
             t.poster_url
-              ? `<img class="detail-poster" src="${esc(t.poster_url)}" alt="${esc(t.title)}" fetchpriority="high" referrerpolicy="no-referrer">`
+              ? `<img class="detail-poster" src="${esc(t.poster_url)}" alt="${esc(t.title)}" data-fallback-type="${t.item_type}" data-fallback-title="${esc(t.title)}" fetchpriority="high" referrerpolicy="no-referrer">`
               : `<div class="detail-poster poster-placeholder"><span class="poster-placeholder-type">${mediaLabel(t.item_type)}</span><span class="poster-placeholder-title">${esc(t.title)}</span></div>`
           }
           <div>
             <h1 class="detail-title">${esc(t.title)}</h1>
             ${t.original_title && t.original_title !== t.title ? `<p class="detail-original">${esc(t.original_title)}</p>` : ''}
-            <div class="detail-meta-row">${metaParts.join('<span class="meta-dot">·</span>')}</div>
+            <div class="detail-meta-row">${metaParts.join('<span class="meta-dot" aria-hidden="true">·</span>')}</div>
             ${t.genres?.length ? `<div class="detail-genres">${t.genres.map(esc).join(' · ')}</div>` : ''}
             ${t.tagline ? `<p class="detail-tagline">"${esc(t.tagline)}"</p>` : ''}
             <p class="detail-overview">${esc(t.overview || 'Sinopse ainda não disponível em português para este título.')}</p>
@@ -1768,14 +1199,91 @@ async function renderDetail(mediaType, tmdbID, signal) {
                 ? `<div class="detail-credits"><strong>${t.item_type === 'tv' ? 'Criação' : 'Direção'}:</strong> ${t.directors.map(esc).join(', ')}</div>`
                 : ''
             }
+            ${
+              torrents.length > 0
+                ? `<div class="detail-quick-actions">
+                     <a href="#detail-torrents" class="btn btn-primary btn-sm" id="jump-to-torrents">Ver ${fmtNumber(torrents.length)} ${torrents.length === 1 ? 'torrent' : 'torrents'}</a>
+                   </div>`
+                : ''
+            }
             ${watchHtml}
           </div>
         </div>
       </div>
     </section>
 
-    <section class="section">
-      <div class="container" id="detail-torrents-panel"></div>
+    <section class="section" id="detail-torrents">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <h2 class="section-title">Torrents no BeTor (${fmtNumber(torrents.length)})</h2>
+            <p class="section-sub">${torrents.length > 0 ? 'Filtre por temporada, qualidade ou provedor e abra ou copie o link magnet' : 'Índice atualizado automaticamente a partir dos provedores BeTor'}</p>
+          </div>
+        </div>
+
+        ${
+          torrents.length > 0
+            ? `
+              ${
+                seasons.length > 1
+                  ? `
+                <div class="season-tabs" id="detail-season-tabs" role="tablist" aria-label="Filtrar torrents por temporada">
+                  <button type="button" role="tab" aria-selected="true" class="season-tab active" data-season="all">Todas (${fmtNumber(torrents.length)})</button>
+                  ${seasons
+                    .map(
+                      (s) =>
+                        `<button type="button" role="tab" aria-selected="false" class="season-tab" data-season="${s}">Temporada ${s} (${fmtNumber(seasonCounts.get(Number(s)) || 0)})</button>`
+                    )
+                    .join('')}
+                </div>`
+                  : ''
+              }
+              ${
+                torrents.length > 4
+                  ? `
+                <div class="detail-torrent-toolbar">
+                  <div class="detail-torrent-filters">
+                    <input type="text" inputmode="search" id="detail-t-search" class="input-control" placeholder="Filtrar episódio, grupo..." aria-label="Filtrar torrents deste título">
+                    ${
+                      availableQualities.length > 1
+                        ? `<select class="select-control" id="detail-t-quality" aria-label="Filtrar por qualidade">
+                             <option value="">Qualidade</option>
+                             ${availableQualities.map((qTag) => `<option value="${esc(qTag)}">${esc(qTag)}</option>`).join('')}
+                           </select>`
+                        : ''
+                    }
+                    ${
+                      availableProviders.length > 1
+                        ? `<select class="select-control" id="detail-t-provider" aria-label="Filtrar por provedor">
+                             <option value="">Provedor</option>
+                             ${availableProviders.map((p) => `<option value="${esc(p.slug)}">${esc(p.label)}</option>`).join('')}
+                           </select>`
+                        : ''
+                    }
+                    <select class="select-control" id="detail-t-sort" aria-label="Ordenar torrents">
+                      <option value="recent">Mais recentes</option>
+                      <option value="size_desc">Maior tamanho</option>
+                      <option value="size_asc">Menor tamanho</option>
+                    </select>
+                    <button type="button" class="btn btn-subtle btn-sm" id="detail-t-reset" hidden>Limpar</button>
+                  </div>
+                  <div class="detail-torrent-summary" id="detail-t-summary"></div>
+                </div>`
+                  : ''
+              }
+              <div id="detail-torrent-list-wrap"></div>
+            `
+            : `
+              <div class="empty-box">
+                <h2 class="empty-title">Ainda sem torrents indexados para este título</h2>
+                <p class="empty-desc">Este título faz parte do catálogo completo TMDB, mas nenhum provedor indexado pelo BeTor publicou links magnet vinculados ao ID ${esc(t.tmdb_id)} até o momento.</p>
+                <div class="empty-actions">
+                  <a href="/torrents?q=${encodeURIComponent(t.title)}" class="btn btn-ghost" data-link>Buscar "${esc(t.title)}" nos releases</a>
+                </div>
+              </div>
+            `
+        }
+      </div>
     </section>
 
     ${
@@ -1788,20 +1296,27 @@ async function renderDetail(mediaType, tmdbID, signal) {
           </div>
           <div class="seasons-grid">
             ${seasonsInfo
-              .map(
-                (s) => `
-              <div class="season-card">
-                ${
-                  s.poster_url
-                    ? `<img class="season-poster" src="${esc(toThumb(s.poster_url, 'w185'))}" alt="${esc(s.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
-                    : `<div class="season-poster torrent-thumb-empty">T${s.season_number}</div>`
-                }
-                <div>
-                  <div class="season-name">${esc(s.name)}</div>
-                  <div class="season-meta">${s.episode_count > 0 ? `${s.episode_count} eps` : 'Em breve'}${s.year ? ` · ${esc(s.year)}` : ''}</div>
-                </div>
-              </div>`
-              )
+              .map((s) => {
+                const count = seasonCounts.get(Number(s.season_number)) || 0;
+                const interactive = count > 0 && seasons.length > 1;
+                const tag = interactive ? 'button' : 'div';
+                const attrs = interactive
+                  ? `type="button" class="season-card is-interactive" data-jump-season="${s.season_number}"`
+                  : `class="season-card"`;
+                return `
+                  <${tag} ${attrs}>
+                    ${
+                      s.poster_url
+                        ? `<img class="season-poster" src="${esc(toThumb(s.poster_url, 'w185'))}" alt="" data-fallback-badge="T${s.season_number}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+                        : `<div class="season-poster torrent-thumb-empty">T${s.season_number}</div>`
+                    }
+                    <div>
+                      <div class="season-name">${esc(s.name)}</div>
+                      <div class="season-meta">${s.episode_count > 0 ? `${s.episode_count} eps` : 'Em breve'}${s.year ? ` · ${esc(s.year)}` : ''}</div>
+                      ${count > 0 ? `<div class="season-torrents-note">${count} ${count === 1 ? 'torrent' : 'torrents'}</div>` : ''}
+                    </div>
+                  </${tag}>`;
+              })
               .join('')}
           </div>
         </div>
@@ -1827,7 +1342,7 @@ async function renderDetail(mediaType, tmdbID, signal) {
                     ? `<img class="cast-avatar" src="${esc(p.profile_url)}" alt="${esc(p.name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
                     : `<div class="cast-avatar-empty">${esc(p.name.slice(0, 2).toUpperCase())}</div>`
                 }
-                <div style="min-width:0">
+                <div class="cast-info">
                   <div class="cast-name">${esc(p.name)}</div>
                   ${p.character ? `<div class="cast-role">${esc(p.character)}</div>` : ''}
                 </div>
@@ -1857,155 +1372,215 @@ async function renderDetail(mediaType, tmdbID, signal) {
     }
   `;
 
-  let activeSeason = 'all';
-  let activeLang = 'all';
-  let activeSort = 'best';
-  let liveNote = '';
+  // Smooth jump to torrents section
+  const jumpBtn = document.getElementById('jump-to-torrents');
+  if (jumpBtn) {
+    jumpBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      document.getElementById('detail-torrents')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }
 
-  const panelEl = document.getElementById('detail-torrents-panel');
-  const renderPanel = () => {
-    if (!panelEl || signal?.aborted) return;
+  // Interactive Detail Torrents List (filter, sort, season tabs, progressive show-more)
+  const listWrap = document.getElementById('detail-torrent-list-wrap');
+  const summaryEl = document.getElementById('detail-t-summary');
+  const resetBtn = document.getElementById('detail-t-reset');
+  const tabsEl = document.getElementById('detail-season-tabs');
 
-    const seasonSet = new Set();
-    let brCount = 0;
-    let enCount = 0;
-    for (const item of allTorrents) {
-      if (Array.isArray(item.seasons)) {
-        item.seasons.forEach((s) => seasonSet.add(s));
-      }
-      if (isBrazilianLangItem(item)) brCount++;
-      else if (isEnglishLangItem(item)) enCount++;
+  const renderDetailTorrents = () => {
+    if (!listWrap) return;
+    const filtered = filterTitleTorrents(torrents, detailState);
+    const hasFilter = Boolean(
+      detailState.season !== 'all' ||
+        detailState.quality ||
+        detailState.provider ||
+        detailState.language ||
+        detailState.query ||
+        detailState.sort !== 'recent'
+    );
+    if (resetBtn) resetBtn.hidden = !hasFilter;
+
+    const showing = filtered.slice(0, detailState.visibleLimit);
+    if (summaryEl) {
+      summaryEl.textContent =
+        filtered.length === torrents.length
+          ? `Exibindo ${fmtNumber(showing.length)} de ${fmtNumber(filtered.length)}`
+          : `${fmtNumber(filtered.length)} de ${fmtNumber(torrents.length)} releases`;
     }
-    const seasons = Array.from(seasonSet).sort((a, b) => a - b);
 
-    let filtered = allTorrents;
-    if (activeSeason !== 'all') {
-      const selNum = Number(activeSeason);
-      filtered = filtered.filter((item) => Array.isArray(item.seasons) && item.seasons.includes(selNum));
-    }
-    if (activeLang === 'br') {
-      filtered = filtered.filter(isBrazilianLangItem);
-    } else if (activeLang === 'intl') {
-      filtered = filtered.filter((item) => !isBrazilianLangItem(item));
-    }
-    const ordered = sortTitleTorrents(filtered, activeSort);
-
-    panelEl.innerHTML = `
-      <div class="section-header">
-        <div>
-          <h2 class="section-title">Torrents disponíveis (${fmtNumber(allTorrents.length)})</h2>
-          <p class="section-sub">${allTorrents.length > 0 ? 'Releases agregados de fontes brasileiras e internacionais, priorizando PT-BR e seeds ativos' : 'Índice multi-provedores BeTor, Nyaa, EZTV, YTS e Torrent Indexer'}</p>
-          ${liveNote ? `<div class="live-enrich-note">${esc(liveNote)}</div>` : ''}
+    if (filtered.length === 0) {
+      listWrap.innerHTML = `
+        <div class="empty-box">
+          <h3 class="empty-title">Nenhum release encontrado com esses filtros</h3>
+          <p class="empty-desc">Tente remover um filtro para ver todos os ${fmtNumber(torrents.length)} torrents disponíveis.</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-primary btn-sm" data-detail-clear-all>Mostrar todos os torrents</button>
+          </div>
         </div>
-      </div>
+      `;
+      return;
+    }
 
+    const remaining = filtered.length - showing.length;
+    listWrap.innerHTML = `
+      <div class="torrent-list" id="detail-torrent-list">
+        ${showing.map((item) => renderTorrentRow(item, { showThumb: false, showTitleLink: false })).join('')}
+      </div>
       ${
-        allTorrents.length > 0
+        remaining > 0
           ? `
-            <div class="detail-toolbar">
-              <div class="lang-pills" id="detail-lang-pills">
-                <button type="button" class="lang-pill ${activeLang === 'all' ? 'active' : ''}" data-lang="all">Todos (${allTorrents.length})</button>
-                ${brCount > 0 ? `<button type="button" class="lang-pill ${activeLang === 'br' ? 'active' : ''}" data-lang="br">Português / Dual (${brCount})</button>` : ''}
-                ${enCount > 0 || (allTorrents.length - brCount > 0) ? `<button type="button" class="lang-pill ${activeLang === 'intl' ? 'active' : ''}" data-lang="intl">Inglês / Original (${allTorrents.length - brCount})</button>` : ''}
-              </div>
-              <label class="detail-sort-wrap">
-                <span>Ordenar:</span>
-                <select class="select-control" id="detail-sort-select" aria-label="Ordenar torrents">
-                  <option value="best" ${activeSort === 'best' ? 'selected' : ''}>Melhor opção (PT-BR + Seeds)</option>
-                  <option value="seeds" ${activeSort === 'seeds' ? 'selected' : ''}>Mais seeds</option>
-                  <option value="recent" ${activeSort === 'recent' ? 'selected' : ''}>Mais recentes</option>
-                </select>
-              </label>
-            </div>
-            ${
-              seasons.length > 1
-                ? `
-              <div class="season-tabs" id="detail-season-tabs">
-                <button type="button" class="season-tab ${activeSeason === 'all' ? 'active' : ''}" data-season="all">Todas (${allTorrents.length})</button>
-                ${seasons.map((s) => `<button type="button" class="season-tab ${activeSeason === String(s) ? 'active' : ''}" data-season="${s}">Temporada ${s}</button>`).join('')}
-              </div>`
-                : ''
-            }
-            ${
-              ordered.length > 0
-                ? `<div class="torrent-list" id="detail-torrent-list">${ordered.map((item) => renderTorrentRow(item, { showThumb: false })).join('')}</div>`
-                : `<div class="empty-box"><h2 class="empty-title">Nenhum release neste filtro</h2><p class="empty-desc">Troque o filtro de idioma ou temporada para ver outras opções.</p></div>`
-            }
-          `
-          : `
-            <div class="empty-box">
-              <h2 class="empty-title">Ainda sem torrents indexados para este título</h2>
-              <p class="empty-desc">Nenhum provedor retornou links magnet para este título até o momento.</p>
-              <div class="empty-actions">
-                <a href="${esc(routeHref(`/torrents?q=${encodeURIComponent(t.title)}`))}" class="btn btn-ghost" data-route="/torrents?q=${encodeURIComponent(t.title)}" data-link>Buscar "${esc(t.title)}" nos releases</a>
-              </div>
-            </div>
-          `
+        <div class="torrent-list-footer">
+          <button type="button" class="btn btn-ghost btn-sm" data-show-more-torrents>Mostrar mais (+${Math.min(DETAIL_TORRENTS_STEP, remaining)})</button>
+          ${
+            remaining > DETAIL_TORRENTS_STEP
+              ? `<button type="button" class="btn btn-subtle btn-sm" data-show-all-torrents>Ver todos (${fmtNumber(filtered.length)})</button>`
+              : ''
+          }
+        </div>`
+          : ''
       }
     `;
-
-    const langPillsEl = document.getElementById('detail-lang-pills');
-    if (langPillsEl) {
-      langPillsEl.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-lang]');
-        if (!btn) return;
-        activeLang = btn.dataset.lang;
-        renderPanel();
-      });
-    }
-    const sortSel = document.getElementById('detail-sort-select');
-    if (sortSel) {
-      sortSel.addEventListener('change', () => {
-        activeSort = sortSel.value || 'best';
-        renderPanel();
-      });
-    }
-    const tabsEl = document.getElementById('detail-season-tabs');
-    if (tabsEl) {
-      tabsEl.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-season]');
-        if (!btn) return;
-        activeSeason = btn.dataset.season;
-        renderPanel();
-      });
-    }
   };
 
-  renderPanel();
-
-  if (isStaticMode && t.imdb_id) {
-    liveNote = 'Consultando provedores internacionais e seeds ao vivo...';
-    renderPanel();
-    fetchClientFallbacks(t, signal).then((extra) => {
-      if (signal?.aborted) return;
-      if (Array.isArray(extra) && extra.length > 0) {
-        const seen = new Set(allTorrents.map((x) => extractHashFromMagnet(x.magnet_uri)).filter(Boolean));
-        let added = 0;
-        for (const item of extra) {
-          const hash = extractHashFromMagnet(item.magnet_uri);
-          if (hash && seen.has(hash)) continue;
-          if (hash) seen.add(hash);
-          allTorrents.push(item);
-          added++;
-        }
-        liveNote = added > 0 ? `+${added} releases internacionais encontrados ao vivo` : '';
-      } else {
-        liveNote = '';
-      }
-      renderPanel();
-      enrichTorrentsWithLiveStats(allTorrents, signal, () => {
-        if (!liveNote) liveNote = 'Contagem de seeds atualizada ao vivo';
-        renderPanel();
+  const resetDetailFilters = () => {
+    detailState.season = 'all';
+    detailState.quality = '';
+    detailState.provider = '';
+    detailState.language = '';
+    detailState.query = '';
+    detailState.sort = 'recent';
+    detailState.visibleLimit = DETAIL_TORRENTS_INITIAL;
+    const sInp = document.getElementById('detail-t-search');
+    if (sInp) sInp.value = '';
+    const qSel = document.getElementById('detail-t-quality');
+    if (qSel) qSel.value = '';
+    const pSel = document.getElementById('detail-t-provider');
+    if (pSel) pSel.value = '';
+    const sortSel = document.getElementById('detail-t-sort');
+    if (sortSel) sortSel.value = 'recent';
+    if (tabsEl) {
+      tabsEl.querySelectorAll('.season-tab').forEach((b) => {
+        const isAll = b.dataset.season === 'all';
+        b.classList.toggle('active', isAll);
+        b.setAttribute('aria-selected', isAll ? 'true' : 'false');
       });
-    });
-  } else if (allTorrents.length > 0) {
-    enrichTorrentsWithLiveStats(allTorrents, signal, renderPanel);
+    }
+    renderDetailTorrents();
+  };
+
+  const selectSeason = (seasonVal) => {
+    detailState.season = String(seasonVal);
+    detailState.visibleLimit = DETAIL_TORRENTS_INITIAL;
+    if (tabsEl) {
+      tabsEl.querySelectorAll('.season-tab').forEach((b) => {
+        const active = b.dataset.season === String(seasonVal);
+        b.classList.toggle('active', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+    }
+    renderDetailTorrents();
+  };
+
+  if (torrents.length > 0) {
+    renderDetailTorrents();
   }
+
+  if (tabsEl) {
+    tabsEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-season]');
+      if (!btn) return;
+      selectSeason(btn.dataset.season);
+    });
+  }
+
+  const dSearch = document.getElementById('detail-t-search');
+  if (dSearch) {
+    dSearch.addEventListener('input', () => {
+      detailState.query = dSearch.value;
+      detailState.visibleLimit = DETAIL_TORRENTS_INITIAL;
+      renderDetailTorrents();
+    });
+  }
+  const dQuality = document.getElementById('detail-t-quality');
+  if (dQuality) {
+    dQuality.addEventListener('change', () => {
+      detailState.quality = dQuality.value;
+      detailState.visibleLimit = DETAIL_TORRENTS_INITIAL;
+      renderDetailTorrents();
+    });
+  }
+  const dProvider = document.getElementById('detail-t-provider');
+  if (dProvider) {
+    dProvider.addEventListener('change', () => {
+      detailState.provider = dProvider.value;
+      detailState.visibleLimit = DETAIL_TORRENTS_INITIAL;
+      renderDetailTorrents();
+    });
+  }
+  const dSort = document.getElementById('detail-t-sort');
+  if (dSort) {
+    dSort.addEventListener('change', () => {
+      detailState.sort = dSort.value;
+      renderDetailTorrents();
+    });
+  }
+  if (resetBtn) {
+    resetBtn.addEventListener('click', resetDetailFilters);
+  }
+  if (listWrap) {
+    listWrap.addEventListener('click', (e) => {
+      if (e.target.closest('[data-show-more-torrents]')) {
+        detailState.visibleLimit += DETAIL_TORRENTS_STEP;
+        renderDetailTorrents();
+        return;
+      }
+      if (e.target.closest('[data-show-all-torrents]')) {
+        detailState.visibleLimit = torrents.length;
+        renderDetailTorrents();
+        return;
+      }
+      if (e.target.closest('[data-detail-clear-all]')) {
+        resetDetailFilters();
+      }
+    });
+  }
+
+  rootEl.querySelectorAll('[data-jump-season]').forEach((cardBtn) => {
+    cardBtn.addEventListener('click', () => {
+      selectSeason(cardBtn.dataset.jumpSeason);
+      document.getElementById('detail-torrents')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
 }
 
 // ===== Instant Search Popover =====
 function hidePopover() {
   searchPopover.hidden = true;
+  searchPopover.innerHTML = '';
+  popoverActiveIndex = -1;
+  searchInput.setAttribute('aria-expanded', 'false');
+  searchInput.removeAttribute('aria-activedescendant');
+}
+
+function getPopoverOptions() {
+  return Array.from(searchPopover.querySelectorAll('.search-popover-item, .search-popover-footer'));
+}
+
+function setPopoverActive(nextIdx) {
+  const options = getPopoverOptions();
+  options.forEach((el, i) => {
+    const active = i === nextIdx;
+    el.classList.toggle('is-active', active);
+    el.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  popoverActiveIndex = nextIdx;
+  if (nextIdx >= 0 && options[nextIdx]) {
+    const activeEl = options[nextIdx];
+    searchInput.setAttribute('aria-activedescendant', activeEl.id);
+    activeEl.scrollIntoView({ block: 'nearest' });
+  } else {
+    searchInput.removeAttribute('aria-activedescendant');
+  }
 }
 
 async function runInstantSearch(query) {
@@ -2017,12 +1592,20 @@ async function runInstantSearch(query) {
   if (instantAbort) instantAbort.abort();
   instantAbort = new AbortController();
 
+  searchPopover.innerHTML = `<div class="search-popover-loading">Buscando "${esc(clean)}"...</div>`;
+  searchPopover.hidden = false;
+  popoverActiveIndex = -1;
+  searchInput.setAttribute('aria-expanded', 'true');
+
   try {
     const data = await fetchJSON(`/v1/catalog/search?q=${encodeURIComponent(clean)}&size=6`, {
       signal: instantAbort.signal,
     });
     const titles = (data.titles || []).slice(0, 6);
-    if (document.activeElement !== searchInput) return;
+    if (document.activeElement !== searchInput) {
+      hidePopover();
+      return;
+    }
 
     if (titles.length === 0) {
       searchPopover.innerHTML = `
@@ -2031,22 +1614,22 @@ async function runInstantSearch(query) {
     } else {
       searchPopover.innerHTML = `
         ${titles
-          .map((item) => {
+          .map((item, idx) => {
             const type = item.item_type === 'tv' ? 'tv' : 'movie';
-            const route = `/titulo/${type}/${encodeURIComponent(item.tmdb_id)}`;
+            const href = `/titulo/${type}/${encodeURIComponent(item.tmdb_id)}`;
             const thumb = item.poster_url ? toThumb(item.poster_url, 'w185') : '';
             const count = Number(item.torrent_count || 0);
             const meta = [mediaLabel(type), item.year, item.vote_average > 0 ? `★ ${Number(item.vote_average).toFixed(1)}` : '']
               .filter(Boolean)
               .join(' · ');
             return `
-              <a href="${esc(routeHref(route))}" class="search-popover-item" data-route="${esc(route)}" data-link role="option">
+              <a href="${href}" id="sp-opt-${idx}" class="search-popover-item" data-link role="option" aria-selected="false">
                 ${
                   thumb
-                    ? `<img class="search-popover-thumb" src="${esc(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+                    ? `<img class="search-popover-thumb" src="${esc(thumb)}" alt="" data-fallback-type="${type}" loading="lazy" referrerpolicy="no-referrer">`
                     : `<div class="search-popover-thumb-empty">${type === 'tv' ? 'TV' : 'F'}</div>`
                 }
-                <div style="min-width:0">
+                <div class="search-popover-text">
                   <div class="search-popover-title">${esc(item.title)}</div>
                   <div class="search-popover-meta">${esc(meta)}</div>
                 </div>
@@ -2057,67 +1640,68 @@ async function runInstantSearch(query) {
             `;
           })
           .join('')}
-        <a href="${esc(routeHref(`/buscar?q=${encodeURIComponent(clean)}`))}" class="search-popover-footer" data-route="/buscar?q=${encodeURIComponent(clean)}" data-link>
+        <a href="/buscar?q=${encodeURIComponent(clean)}" id="sp-opt-all" class="search-popover-footer" data-link role="option" aria-selected="false">
           Ver todos os resultados para "${esc(clean)}" →
         </a>
       `;
     }
     searchPopover.hidden = false;
+    rewriteLinksWithBase(searchPopover);
+    searchInput.setAttribute('aria-expanded', 'true');
   } catch (err) {
     if (err.name !== 'AbortError') hidePopover();
   }
 }
 
 // ===== Router =====
-function resolveRoute() {
-  const hash = window.location.hash || '';
-  if (hash.startsWith('#/')) {
-    const parsed = new URL(hash.slice(1), 'http://localhost');
-    return {
-      pathname: parsed.pathname.replace(/\/+$/, '') || '/',
-      searchParams: parsed.searchParams,
-    };
-  }
-  const url = new URL(window.location.href);
-  let pathname = url.pathname.replace(/\/+$/, '') || '/';
-  if (isStaticMode) {
-    const knownMatch = pathname.match(/(\/(?:filmes|series|torrents|buscar|titulo\/(?:movie|tv)\/(?:[0-9]+|tt[0-9]+)))$/i);
-    pathname = knownMatch ? knownMatch[1] : '/';
-  }
-  return { pathname, searchParams: url.searchParams };
-}
-
-async function renderRoute() {
+async function renderRoute({ bypassCache = false } = {}) {
   if (routeAbort) routeAbort.abort();
   routeAbort = new AbortController();
   const { signal } = routeAbort;
 
-  const { pathname, searchParams } = resolveRoute();
+  const url = new URL(window.location.href);
+  const pathname = stripBasePath(url.pathname, BASE_PATH);
+  const nextRouteKey = pathname;
+  const softTransition = nextRouteKey === currentRouteKey && !bypassCache;
+  currentRouteKey = nextRouteKey;
+  currentFullPath = `${pathname}${url.search}`;
+
+  // Clear header search input when leaving /buscar so stale queries don't linger
+  if (pathname !== '/buscar' && searchInput.value) {
+    searchInput.value = '';
+    syncSearchInputUI();
+  }
 
   try {
     if (pathname === '/') {
-      await renderHome(signal);
+      await renderHome(signal, { bypassCache });
+      rewriteLinksWithBase(rootEl);
       return;
     }
     if (pathname === '/filmes') {
-      await renderBrowse('movie', searchParams, signal);
+      await renderBrowse('movie', url.searchParams, signal, { bypassCache, softTransition });
+      rewriteLinksWithBase(rootEl);
       return;
     }
     if (pathname === '/series') {
-      await renderBrowse('tv', searchParams, signal);
+      await renderBrowse('tv', url.searchParams, signal, { bypassCache, softTransition });
+      rewriteLinksWithBase(rootEl);
       return;
     }
     if (pathname === '/torrents') {
-      await renderTorrents(searchParams, signal);
+      await renderTorrents(url.searchParams, signal, { bypassCache, softTransition });
+      rewriteLinksWithBase(rootEl);
       return;
     }
     if (pathname === '/buscar') {
-      await renderSearch(searchParams, signal);
+      await renderSearch(url.searchParams, signal, { bypassCache, softTransition });
+      rewriteLinksWithBase(rootEl);
       return;
     }
-    const detailMatch = pathname.match(/^\/titulo\/(movie|tv)\/([0-9]+|tt[0-9]+)$/i);
+    const detailMatch = pathname.match(/^\/titulo\/(movie|tv)\/([0-9]+)$/);
     if (detailMatch) {
-      await renderDetail(detailMatch[1].toLowerCase(), detailMatch[2], signal);
+      await renderDetail(detailMatch[1], detailMatch[2], signal, { bypassCache });
+      rewriteLinksWithBase(rootEl);
       return;
     }
 
@@ -2128,11 +1712,12 @@ async function renderRoute() {
           <div class="empty-box">
             <h1 class="empty-title">Página não encontrada</h1>
             <p class="empty-desc">O endereço acessado não existe no catálogo.</p>
-            <div class="empty-actions"><a href="${esc(routeHref('/'))}" class="btn btn-primary" data-route="/" data-link>Voltar para o início</a></div>
+            <div class="empty-actions"><a href="/" class="btn btn-primary" data-link>Voltar para o início</a></div>
           </div>
         </div>
       </section>
     `;
+    rewriteLinksWithBase(rootEl);
   } catch (err) {
     if (err.name === 'AbortError') return;
     rootEl.innerHTML = `
@@ -2141,32 +1726,40 @@ async function renderRoute() {
           <div class="empty-box">
             <h1 class="empty-title">${err.status === 404 ? 'Título não encontrado' : 'Erro ao carregar o catálogo'}</h1>
             <p class="empty-desc">${err.status === 404 ? 'Não encontramos esse filme ou série no catálogo.' : 'Não foi possível carregar os dados agora. Tente novamente em instantes.'}</p>
-            <div class="empty-actions"><a href="${esc(routeHref('/'))}" class="btn btn-primary" data-route="/" data-link>Ir para o início</a></div>
+            <div class="empty-actions">
+              ${err.status !== 404 ? `<button type="button" class="btn btn-primary" data-retry-route>Tentar novamente</button>` : ''}
+              <a href="/" class="btn ${err.status === 404 ? 'btn-primary' : 'btn-ghost'}" data-link>Ir para o início</a>
+            </div>
           </div>
         </div>
       </section>
     `;
+    rewriteLinksWithBase(rootEl);
   }
 }
 
 // ===== Global Event Delegation =====
 document.addEventListener('click', (e) => {
+  const retryBtn = e.target.closest('[data-retry-route]');
+  if (retryBtn) {
+    e.preventDefault();
+    renderRoute({ bypassCache: true });
+    return;
+  }
+
   const copyBtn = e.target.closest('[data-copy-magnet]');
   if (copyBtn) {
     e.preventDefault();
-    copyText(copyBtn.dataset.copyMagnet);
+    copyText(copyBtn.dataset.copyMagnet, copyBtn);
     return;
   }
 
   const link = e.target.closest('a[data-link]');
   if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-    const rawTarget = link.dataset.route || link.getAttribute('href');
-    if (rawTarget) {
-      const normalized = rawTarget.startsWith('#/') ? rawTarget.slice(1) : rawTarget;
-      if (normalized.startsWith('/')) {
-        e.preventDefault();
-        navigate(normalized);
-      }
+    const href = link.getAttribute('href');
+    if (href && href.startsWith('/')) {
+      e.preventDefault();
+      navigate(href);
     }
     return;
   }
@@ -2178,36 +1771,95 @@ document.addEventListener('click', (e) => {
 
 searchForm.addEventListener('submit', (e) => {
   e.preventDefault();
+  const options = getPopoverOptions();
+  if (!searchPopover.hidden && popoverActiveIndex >= 0 && options[popoverActiveIndex]) {
+    const href = options[popoverActiveIndex].getAttribute('href');
+    if (href) {
+      navigate(href);
+      return;
+    }
+  }
   const q = searchInput.value.trim();
-  if (!q) return;
+  if (!q) {
+    navigate('/buscar');
+    return;
+  }
   navigate(`/buscar?q=${encodeURIComponent(q)}`);
 });
 
 searchInput.addEventListener('input', () => {
+  syncSearchInputUI();
   clearTimeout(instantTimer);
   const val = searchInput.value;
   if (val.trim().length < 2) {
     hidePopover();
     return;
   }
-  instantTimer = setTimeout(() => runInstantSearch(val), 220);
+  instantTimer = setTimeout(() => runInstantSearch(val), 200);
+});
+
+searchInput.addEventListener('focus', () => {
+  if (searchInput.value.trim().length >= 2 && searchPopover.hidden) {
+    runInstantSearch(searchInput.value);
+  }
 });
 
 searchInput.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     hidePopover();
     searchInput.blur();
+    return;
+  }
+  if (searchPopover.hidden) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Home' || e.key === 'End') {
+    const options = getPopoverOptions();
+    if (options.length === 0) return;
+    e.preventDefault();
+    const nextIdx = stepPopoverIndex(popoverActiveIndex, e.key, options.length);
+    setPopoverActive(nextIdx);
   }
 });
 
+if (searchClearBtn) {
+  searchClearBtn.addEventListener('click', () => {
+    searchInput.value = '';
+    syncSearchInputUI();
+    hidePopover();
+    searchInput.focus();
+  });
+}
+
 document.addEventListener('keydown', (e) => {
-  if (e.key === '/' && document.activeElement?.tagName !== 'INPUT' && document.activeElement?.tagName !== 'TEXTAREA') {
+  const active = document.activeElement;
+  const tag = active?.tagName;
+  const isEditable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || active?.isContentEditable;
+  if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditable) {
     e.preventDefault();
     searchInput.focus();
   }
 });
 
-window.addEventListener('popstate', () => renderRoute());
-window.addEventListener('hashchange', () => renderRoute());
+if (scrollTopBtn) {
+  let scrollTicking = false;
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (scrollTicking) return;
+      scrollTicking = true;
+      requestAnimationFrame(() => {
+        scrollTopBtn.hidden = window.scrollY < 560;
+        scrollTicking = false;
+      });
+    },
+    { passive: true }
+  );
+  scrollTopBtn.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+}
 
+window.addEventListener('popstate', () => renderRoute());
+
+rewriteLinksWithBase(document.getElementById('site-header'));
+syncSearchInputUI();
 renderRoute();

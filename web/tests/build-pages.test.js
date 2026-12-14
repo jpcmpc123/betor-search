@@ -112,6 +112,7 @@ test('buildStaticSite generates GitHub Pages static files, enriches TMDB metadat
       tmdbBaseUrl,
       tmdbReadAccessToken: 'test-token',
       tmdbLanguage: 'pt-BR',
+      basePath: '/betor-site',
       chunkSize: 1,
     });
 
@@ -119,12 +120,21 @@ test('buildStaticSite generates GitHub Pages static files, enriches TMDB metadat
     assert.equal(res1.uniqueTitles, 2);
     assert.equal(res1.chunkCount, 2);
     assert.equal(res1.tmdbFetched, 2);
+    assert.equal(res1.basePath, '/betor-site');
     assert.equal(tmdbCalls, 2);
 
     const indexHtml = await fs.readFile(path.join(outDir, 'index.html'), 'utf8');
     assert.match(indexHtml, /<meta name="betor-mode" content="static">/);
+    assert.equal((indexHtml.match(/name="betor-mode"/g) || []).length, 1, 'must not leave duplicate betor-mode meta tags');
+    assert.match(indexHtml, /<meta name="betor-base" content="\/betor-site">/);
+    assert.match(indexHtml, /href="\/betor-site\/assets\/styles\.css/);
+    assert.match(indexHtml, /src="\/betor-site\/assets\/app\.js/);
+    assert.match(indexHtml, /href="\/betor-site\/filmes"/);
     const html404 = await fs.readFile(path.join(outDir, '404.html'), 'utf8');
     assert.equal(html404, indexHtml);
+
+    const staticCatalogAsset = await fs.readFile(path.join(outDir, 'assets', 'static-catalog.js'), 'utf8');
+    assert.match(staticCatalogAsset, /createStaticCatalog/);
 
     const home = JSON.parse(await fs.readFile(path.join(outDir, 'data', 'home.json'), 'utf8'));
     assert.equal(home.stats.tmdb_enabled, true);
@@ -147,6 +157,7 @@ test('buildStaticSite generates GitHub Pages static files, enriches TMDB metadat
       tmdbBaseUrl,
       tmdbReadAccessToken: 'test-token',
       tmdbLanguage: 'pt-BR',
+      basePath: '/betor-site',
       chunkSize: 1,
     });
     assert.equal(res2.tmdbFetched, 0);

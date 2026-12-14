@@ -6,6 +6,7 @@ import {
   collectItemSeasons,
   extractDNFromMagnet,
   extractQualityTags,
+  extractYearFromReleaseName,
   humanizeProvider,
   inferMediaType,
   isReleasedDate,
@@ -232,11 +233,117 @@ function buildCatalogIndex(rawItems, metadata = {}) {
     for (const s of entry.seasons) grp.seasonSet.add(s);
   }
 
+  // Merge ghost duplicate groups that share the exact same (itemType, imdbID)
+  // (e.g., when a provider scraped a bogus TMDB ID for a title that already exists canonically).
+  const mergeGroupInto = (target, donor) => {
+    if (!target || !donor || target === donor) return;
+    const mergedIndices = new Set(target.torrentIndices);
+    for (const idx of donor.torrentIndices) mergedIndices.add(idx);
+    target.torrentIndices = Array.from(mergedIndices).sort((a, b) => a - b);
+    if (!target.imdbID && donor.imdbID) target.imdbID = donor.imdbID;
+    if (donor.latestSortTs > target.latestSortTs) {
+      target.latestSortTs = donor.latestSortTs;
+      target.latestInsertedAt = donor.latestInsertedAt;
+      target.latestReleaseName = donor.latestReleaseName;
+    }
+    for (const p of donor.providersSet) target.providersSet.add(p);
+    for (const l of donor.langSet) target.langSet.add(l);
+    for (const s of donor.seasonSet) target.seasonSet.add(s);
+    groupByKey.set(donor.tmdbKey, target);
+    const existingList = byTMDBKey.get(target.tmdbKey) || [];
+    const donorList = byTMDBKey.get(donor.tmdbKey) || [];
+    const union = Array.from(new Set([...existingList, ...donorList])).sort((a, b) => a - b);
+    byTMDBKey.set(target.tmdbKey, union);
+    byTMDBKey.set(donor.tmdbKey, union);
+  };
+
+  const groupsByImdb = new Map();
   for (const grp of uniqueAll) {
+    if (!grp.imdbID) continue;
+    const key = `${grp.itemType}:${grp.imdbID.toLowerCase()}`;
+    let list = groupsByImdb.get(key);
+    if (!list) {
+      list = [];
+      groupsByImdb.set(key, list);
+    }
+    list.push(grp);
+  }
+
+  const droppedKeys = new Set();
+  for (const list of groupsByImdb.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => {
+      if (b.torrentIndices.length !== a.torrentIndices.length) {
+        return b.torrentIndices.length - a.torrentIndices.length;
+      }
+      const numA = Number(a.tmdbID) || Number.MAX_SAFE_INTEGER;
+      const numB = Number(b.tmdbID) || Number.MAX_SAFE_INTEGER;
+      if (numA !== numB) return numA - numB;
+      return b.latestSortTs - a.latestSortTs;
+    });
+    const canonical = list[0];
+    for (let i = 1; i < list.length; i++) {
+      mergeGroupInto(canonical, list[i]);
+      droppedKeys.add(list[i].tmdbKey);
+    }
+  }
+
+  // Also merge orphan single-torrent groups without imdbID into an established multi-torrent group
+  // of the same mediaType + exact normalized title (and compatible year for movies).
+  const multiByTitle = new Map();
+  for (const grp of uniqueAll) {
+    if (droppedKeys.has(grp.tmdbKey) || grp.torrentIndices.length < 2) continue;
+    const normTitle = normalizeSearchText(grp.fallbackTitle);
+    if (normTitle.length < 4) continue;
+    const key = `${grp.itemType}:${normTitle}`;
+    let list = multiByTitle.get(key);
+    if (!list) {
+      list = [];
+      multiByTitle.set(key, list);
+    }
+    list.push(grp);
+  }
+
+  for (const grp of uniqueAll) {
+    if (droppedKeys.has(grp.tmdbKey) || grp.imdbID || grp.torrentIndices.length !== 1) continue;
+    const normTitle = normalizeSearchText(grp.fallbackTitle);
+    if (normTitle.length < 4) continue;
+    const candidates = multiByTitle.get(`${grp.itemType}:${normTitle}`);
+    if (!candidates || candidates.length === 0) continue;
+    const grpYear = extractYearFromReleaseName(grp.latestReleaseName);
+    const match = candidates.find((cand) => {
+      if (grp.itemType === 'movie' && grpYear) {
+        const candYear = extractYearFromReleaseName(cand.latestReleaseName);
+        if (candYear && candYear !== grpYear) return false;
+      }
+      return true;
+    });
+    if (match) {
+      mergeGroupInto(match, grp);
+      droppedKeys.add(grp.tmdbKey);
+    }
+  }
+
+  const finalAll = [];
+  const finalMovies = [];
+  const finalSeries = [];
+  for (const grp of uniqueAll) {
+    if (droppedKeys.has(grp.tmdbKey)) continue;
     grp.providers = Array.from(grp.providersSet);
     grp.languages = Array.from(grp.langSet).sort();
     grp.seasons = Array.from(grp.seasonSet).sort((a, b) => a - b);
+    finalAll.push(grp);
+    if (grp.itemType === 'movie') finalMovies.push(grp);
+    else if (grp.itemType === 'tv') finalSeries.push(grp);
   }
+
+  const byLatestDesc = (a, b) => {
+    if (b.latestSortTs !== a.latestSortTs) return b.latestSortTs - a.latestSortTs;
+    return b.tmdbKey.localeCompare(a.tmdbKey);
+  };
+  finalAll.sort(byLatestDesc);
+  finalMovies.sort(byLatestDesc);
+  finalSeries.sort(byLatestDesc);
 
   const providers = Array.from(providerCounts.entries())
     .map(([slug, count]) => ({ slug, label: humanizeProvider(slug), count }))
@@ -251,9 +358,9 @@ function buildCatalogIndex(rawItems, metadata = {}) {
     byIMDB,
     byTitleKey,
     groupByKey,
-    uniqueAll,
-    uniqueMovies,
-    uniqueSeries,
+    uniqueAll: finalAll,
+    uniqueMovies: finalMovies,
+    uniqueSeries: finalSeries,
     providers,
     totalMovies,
     totalSeries,
@@ -306,22 +413,56 @@ function isReleasedTitle(item) {
   return true;
 }
 
+function makeGroupRef(grp) {
+  return {
+    mediaType: grp.itemType,
+    tmdbID: grp.tmdbID,
+    imdbID: grp.imdbID || '',
+    fallbackTitle: grp.fallbackTitle || '',
+    releaseName: grp.latestReleaseName || '',
+  };
+}
+
+function makeEntryRef(entry) {
+  return {
+    mediaType: entry.mediaType,
+    tmdbID: entry.tmdbID,
+    imdbID: entry.imdbID || '',
+    fallbackTitle: entry.fallbackTitle || '',
+    releaseName: entry.displayName || '',
+  };
+}
+
+function dedupeBuiltTitles(items) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const key = `${item.item_type}:${item.tmdb_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
 function buildCatalogTitle(grp, tmdbMap, { cardSize = false } = {}) {
   const summary = tmdbMap?.get(grp.tmdbKey);
+  const resolvedType = normalizeMediaType(summary?.media_type) || grp.itemType;
+  const resolvedTmdbID = String(summary?.tmdb_id || grp.tmdbID).trim();
   const title = (summary?.title && summary.title.trim()) || grp.fallbackTitle;
   const imdbID = grp.imdbID || summary?.imdb_id || '';
-  const posterRaw = summary?.poster_url || '';
+  const posterRaw = summary?.poster_url || summary?.backdrop_url || '';
   return {
-    tmdb_id: grp.tmdbID,
+    tmdb_id: resolvedTmdbID,
     imdb_id: imdbID,
-    item_type: grp.itemType,
+    item_type: resolvedType,
     title,
     original_title: summary?.original_title || '',
     overview: summary?.overview || '',
     poster_url: cardSize ? toImageSize(posterRaw, 'w342') : posterRaw,
     backdrop_url: summary?.backdrop_url || '',
     release_date: summary?.release_date || '',
-    year: summary?.year || '',
+    year: summary?.year || extractYearFromReleaseName(grp.latestReleaseName) || '',
     vote_average: Number(summary?.vote_average || 0),
     genres: Array.isArray(summary?.genres) ? [...summary.genres] : [],
     runtime: Number(summary?.runtime || 0),
@@ -381,13 +522,16 @@ function buildTitleFromTMDBHit(hit, index) {
 function buildEnrichedTorrent(entry, tmdbMap) {
   const summary = entry.tmdbKey ? tmdbMap?.get(entry.tmdbKey) : null;
   const title = (summary?.title && summary.title.trim()) || entry.fallbackTitle;
+  const resolvedType = normalizeMediaType(summary?.media_type) || entry.mediaType;
+  const resolvedTmdbID = String(summary?.tmdb_id || entry.tmdbID).trim();
+  const posterRaw = summary?.poster_url || summary?.backdrop_url || '';
   return {
     id: entry.id,
-    item_type: entry.mediaType,
-    tmdb_id: entry.tmdbID,
+    item_type: resolvedType,
+    tmdb_id: resolvedTmdbID,
     imdb_id: entry.imdbID,
     title,
-    poster_url: toImageSize(summary?.poster_url || '', 'w185'),
+    poster_url: toImageSize(posterRaw, 'w185'),
     year: summary?.year || '',
     release_name: entry.displayName,
     provider_slug: entry.providerSlug,
@@ -661,10 +805,10 @@ export function createCatalogService(options = {}) {
     const recentItems = index.sortedItems.slice(0, 12);
 
     const refs = [];
-    for (const g of movieGroups) refs.push({ mediaType: g.itemType, tmdbID: g.tmdbID });
-    for (const g of seriesGroups) refs.push({ mediaType: g.itemType, tmdbID: g.tmdbID });
+    for (const g of movieGroups) refs.push(makeGroupRef(g));
+    for (const g of seriesGroups) refs.push(makeGroupRef(g));
     for (const e of recentItems) {
-      if (e.tmdbKey) refs.push({ mediaType: e.mediaType, tmdbID: e.tmdbID });
+      if (e.tmdbKey) refs.push(makeEntryRef(e));
     }
 
     const canTrend = tmdb.enabled() && typeof tmdb.getTrending === 'function';
@@ -675,14 +819,12 @@ export function createCatalogService(options = {}) {
       canTrend ? tmdb.getTrending('all', 3) : Promise.resolve({ items: [] }),
     ]);
 
-    const movies = movieGroups
-      .map((g) => buildCatalogTitle(g, tmdbMap, { cardSize: true }))
-      .filter(isReleasedTitle)
-      .slice(0, 12);
-    const series = seriesGroups
-      .map((g) => buildCatalogTitle(g, tmdbMap, { cardSize: true }))
-      .filter(isReleasedTitle)
-      .slice(0, 12);
+    const movies = dedupeBuiltTitles(
+      movieGroups.map((g) => buildCatalogTitle(g, tmdbMap, { cardSize: true })).filter(isReleasedTitle)
+    ).slice(0, 12);
+    const series = dedupeBuiltTitles(
+      seriesGroups.map((g) => buildCatalogTitle(g, tmdbMap, { cardSize: true })).filter(isReleasedTitle)
+    ).slice(0, 12);
     const torrents = recentItems.map((e) => buildEnrichedTorrent(e, tmdbMap));
 
     const seenTrend = new Set();
@@ -840,12 +982,12 @@ export function createCatalogService(options = {}) {
       return { items: [], total, page, size, total_pages: totalPages, source: 'torrents', tmdb_enabled: tmdb.enabled() };
     }
     const pageGroups = filtered.slice(start, start + size);
-    const refs = pageGroups.map((g) => ({ mediaType: g.itemType, tmdbID: g.tmdbID }));
+    const refs = pageGroups.map(makeGroupRef);
     const tmdbMap = await tmdb.getBatchDetails(refs);
 
-    const items = pageGroups
-      .map((g) => buildCatalogTitle(g, tmdbMap, { cardSize: true }))
-      .filter(isReleasedTitle);
+    const items = dedupeBuiltTitles(
+      pageGroups.map((g) => buildCatalogTitle(g, tmdbMap, { cardSize: true })).filter(isReleasedTitle)
+    );
 
     return {
       items,
@@ -890,9 +1032,7 @@ export function createCatalogService(options = {}) {
       return { items: [], total, page, size };
     }
     const pageItems = matched.slice(start, start + size);
-    const refs = pageItems
-      .filter((e) => e.tmdbKey)
-      .map((e) => ({ mediaType: e.mediaType, tmdbID: e.tmdbID }));
+    const refs = pageItems.filter((e) => e.tmdbKey).map(makeEntryRef);
     const tmdbMap = await tmdb.getBatchDetails(refs);
 
     return {
@@ -1001,25 +1141,36 @@ export function createCatalogService(options = {}) {
     }
 
     const refs = [];
-    for (const g of remainingBetorGroups) refs.push({ mediaType: g.itemType, tmdbID: g.tmdbID });
+    for (const g of remainingBetorGroups) refs.push(makeGroupRef(g));
     for (const e of pageItems) {
-      if (e.tmdbKey) refs.push({ mediaType: e.mediaType, tmdbID: e.tmdbID });
+      if (e.tmdbKey) refs.push(makeEntryRef(e));
     }
     const tmdbMap = await tmdb.getBatchDetails(refs);
 
     for (const g of remainingBetorGroups) {
       const built = buildCatalogTitle(g, tmdbMap, { cardSize: true });
-      if (isReleasedTitle(built)) {
+      const resolvedKey = `${built.item_type}:${built.tmdb_id}`;
+      if (isReleasedTitle(built) && !seenTitleKeys.has(resolvedKey)) {
+        seenTitleKeys.add(resolvedKey);
         unifiedTitles.push(built);
       }
     }
 
-    // Prioritize titles that have torrents available while keeping relative TMDB relevance order
-    unifiedTitles.sort((a, b) => {
-      const aHas = a.torrent_count > 0 ? 1 : 0;
-      const bHas = b.torrent_count > 0 ? 1 : 0;
-      return bHas - aHas;
-    });
+    // Prioritize exact TMDB/title matches with torrents first, then exact TMDB hits,
+    // keeping tangential release-filename matches from drowning out direct title hits.
+    const scoreTier = (item) => {
+      const key = `${item.item_type}:${item.tmdb_id}`;
+      const isDirectTMDB = tmdbRank.has(key);
+      const normTitle = normalizeSearchText(`${item.title || ''} ${item.original_title || ''}`);
+      const titleMatches = tokens.length > 0 && tokens.every((tok) => normTitle.includes(tok));
+      const hasTorrents = item.torrent_count > 0;
+      if ((isDirectTMDB || titleMatches) && hasTorrents) return 0;
+      if (isDirectTMDB) return 1;
+      if (titleMatches) return 2;
+      return 3;
+    };
+
+    unifiedTitles.sort((a, b) => scoreTier(a) - scoreTier(b));
 
     const torrents = pageItems.map((e) => buildEnrichedTorrent(e, tmdbMap));
 
@@ -1061,12 +1212,20 @@ export function createCatalogService(options = {}) {
     }
 
     let key = `${normType}:${cleanID}`;
-    let summary = tmdb.enabled() ? await tmdb.getDetails(normType, cleanID, { full: true }) : null;
+    const initialGrp = index.groupByKey.get(key);
+    let summary = tmdb.enabled()
+      ? await tmdb.getDetails(normType, cleanID, {
+          full: true,
+          imdbID: initialGrp?.imdbID || '',
+          fallbackTitle: initialGrp?.fallbackTitle || '',
+          releaseName: initialGrp?.latestReleaseName || '',
+        })
+      : null;
     let indices = findTorrentIndicesForTitle(index, {
       mediaType: normType,
       tmdbID: cleanID,
-      imdbID: summary?.imdb_id || '',
-      title: summary?.title || '',
+      imdbID: summary?.imdb_id || initialGrp?.imdbID || '',
+      title: summary?.title || initialGrp?.fallbackTitle || '',
       originalTitle: summary?.original_title || '',
       year: summary?.year || '',
     });
@@ -1079,8 +1238,14 @@ export function createCatalogService(options = {}) {
         normType = otherType;
         key = otherKey;
         indices = otherIndices;
+        const otherGrp = index.groupByKey.get(otherKey);
         if (tmdb.enabled()) {
-          summary = await tmdb.getDetails(normType, cleanID, { full: true });
+          summary = await tmdb.getDetails(normType, cleanID, {
+            full: true,
+            imdbID: otherGrp?.imdbID || '',
+            fallbackTitle: otherGrp?.fallbackTitle || '',
+            releaseName: otherGrp?.latestReleaseName || '',
+          });
         }
       }
     }

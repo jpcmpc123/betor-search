@@ -9,6 +9,6 @@
   "scripts": {
     "start": "node src/server.js",
     "build:pages": "node src/build-pages.mjs",
-    "test": "node --test tests/server.test.js tests/build-pages.test.js"
+    "test": "node --test tests/*.test.js"
   }
 }

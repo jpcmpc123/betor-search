@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - master
   schedule:
     - cron: '15,45 * * * *'
   workflow_dispatch:
@@ -31,13 +32,17 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Setup Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
       - name: Restore TMDB metadata cache
         uses: actions/cache@v4
         with:
           path: web/.cache
-          key: tmdb-cache-v1-${{ github.run_id }}
+          key: tmdb-cache-v2-${{ github.run_id }}
           restore-keys: |
-            tmdb-cache-v1-
+            tmdb-cache-v2-
 
       - name: Run frontend tests
         working-directory: web
@@ -49,10 +54,8 @@ jobs:
           TMDB_READ_ACCESS_TOKEN: ${{ secrets.TMDB_READ_ACCESS_TOKEN }}
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
           TMDB_LANGUAGE: pt-BR
-        run: node src/build-pages.mjs --out dist-pages --cache .cache/tmdb-cache.json
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+          GITHUB_PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: node src/build-pages.mjs --out dist-pages --cache .cache/tmdb-cache.json --base-path "${{ steps.pages.outputs.base_path }}"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

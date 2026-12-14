@@ -17,16 +17,31 @@ export function normalizeMediaType(mediaType) {
 }
 
 export function inferMediaType(raw, displayName = '') {
-  const direct = normalizeMediaType(raw?.item_type);
-  if (direct) return direct;
-  if (Array.isArray(raw?.seasons) && raw.seasons.length > 0) return 'tv';
-  if (Array.isArray(raw?.episodes) && raw.episodes.length > 0) return 'tv';
+  const hasTvSeasons = Array.isArray(raw?.seasons) && raw.seasons.length > 0;
+  const hasTvEpisodes = Array.isArray(raw?.episodes) && raw.episodes.length > 0;
   const name = String(displayName || raw?.torrent_name || raw?.magnet_dn || '');
-  if (/\bS\d{1,2}(?:E\d{1,3}|\b)|\b\d{1,2}ª\s*Temporada|\bTemporada\s*\d+|\bEpis[oó]dio\s*\d+/i.test(name)) {
+  const hasTvPattern =
+    /\bS\d{1,2}(?:E\d{1,3}|\b)|\b\d{1,2}ª\s*Temporada|\bTemporada\s*\d+|\bEpis[oó]dio\s*\d+/i.test(name);
+  if (hasTvSeasons || hasTvEpisodes || hasTvPattern) {
     return 'tv';
   }
+  const direct = normalizeMediaType(raw?.item_type);
+  if (direct) return direct;
   if (String(raw?.tmdb_id || '').trim()) {
     return 'movie';
+  }
+  return '';
+}
+
+export function extractYearFromReleaseName(name) {
+  const s = String(name || '');
+  const matches = s.match(/(?:^|[\s.(_\[-])((?:19|20)\d{2})(?=$|[\s.)_\]-])/g);
+  if (!matches || matches.length === 0) return '';
+  for (let i = matches.length - 1; i >= 0; i--) {
+    const yearMatch = matches[i].match(/(19|20)\d{2}/);
+    if (!yearMatch) continue;
+    const yr = Number(yearMatch[0]);
+    if (yr >= 1900 && yr <= 2035) return String(yr);
   }
   return '';
 }

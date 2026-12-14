@@ -9,9 +9,9 @@
   "scripts": {
     "dev": "node web/src/server.js",
     "start": "node web/src/server.js",
-    "build": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/app.js",
-    "lint": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/app.js",
-    "test": "node --test web/tests/server.test.js web/tests/build-pages.test.js web/tests/catalog-service.test.js",
+    "build": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/ui-helpers.js && node --check web/public/assets/static-catalog.js && node --check web/public/assets/app.js",
+    "lint": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/ui-helpers.js && node --check web/public/assets/static-catalog.js && node --check web/public/assets/app.js",
+    "test": "node --test web/tests/*.test.js",
     "build:pages": "node web/src/build-pages.mjs"
   }
 }

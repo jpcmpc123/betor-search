@@ -13,12 +13,13 @@ import {
   PROFILE_BASE_URL,
   buildImageUrl,
   extractYear,
+  extractYearFromReleaseName,
   getTodayISODate,
   isNumericId,
   isReleasedDate,
   normalizeMediaType,
 } from './lib/catalog-utils.mjs';
-import { createCatalogService } from './lib/catalog-service.mjs';
+import { createCatalogService, normalizeSearchText } from './lib/catalog-service.mjs';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
@@ -78,6 +79,7 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
 
   const detailsCache = new Map();
   const detailsInflight = new Map();
+  const findCache = new Map();
   const searchCache = new Map();
   const searchInflight = new Map();
   const listCache = new Map();
@@ -100,6 +102,7 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
     cleanLang = nextLang;
     if (changed) {
       detailsCache.clear();
+      findCache.clear();
       searchCache.clear();
       listCache.clear();
       genresCache.clear();
@@ -127,7 +130,133 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
     });
   }
 
-  async function getDetails(mediaType, tmdbID, { full = false } = {}) {
+  async function findByImdb(imdbID, preferredMediaType = '') {
+    if (!enabled()) return null;
+    const cleanImdb = String(imdbID || '').trim().toLowerCase();
+    if (!/^tt\d+$/.test(cleanImdb)) return null;
+    const pref = normalizeMediaType(preferredMediaType);
+    const cacheKey = `${cleanImdb}:${pref || 'any'}`;
+    const cached = findCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.value;
+    }
+    try {
+      const resp = await requestTMDB(`/find/${encodeURIComponent(cleanImdb)}`, {
+        external_source: 'imdb_id',
+        language: cleanLang,
+      });
+      if (!resp.ok) {
+        findCache.set(cacheKey, { value: null, expiresAt: Date.now() + NEGATIVE_TTL_MS });
+        return null;
+      }
+      const payload = await resp.json();
+      const movieHits = Array.isArray(payload.movie_results) ? payload.movie_results : [];
+      const tvHits = Array.isArray(payload.tv_results) ? payload.tv_results : [];
+      let chosen = null;
+      let chosenType = '';
+      if (pref === 'tv' && tvHits.length > 0) {
+        chosen = tvHits[0];
+        chosenType = 'tv';
+      } else if (pref === 'movie' && movieHits.length > 0) {
+        chosen = movieHits[0];
+        chosenType = 'movie';
+      } else if (movieHits.length > 0) {
+        chosen = movieHits[0];
+        chosenType = 'movie';
+      } else if (tvHits.length > 0) {
+        chosen = tvHits[0];
+        chosenType = 'tv';
+      }
+      const result = chosen?.id ? { mediaType: chosenType, tmdbID: String(chosen.id) } : null;
+      findCache.set(cacheKey, {
+        value: result,
+        expiresAt: Date.now() + (result ? DETAILS_TTL_MS : NEGATIVE_TTL_MS),
+      });
+      return result;
+    } catch {
+      return null;
+    }
+  }
+
+  async function fetchFallbackImages(mediaType, tmdbID) {
+    try {
+      const resp = await requestTMDB(`/${mediaType}/${tmdbID}/images`, {
+        include_image_language: 'pt,en,null',
+      });
+      if (!resp.ok) return { poster_url: '', backdrop_url: '' };
+      const payload = await resp.json();
+      const posters = Array.isArray(payload.posters) ? payload.posters : [];
+      const backdrops = Array.isArray(payload.backdrops) ? payload.backdrops : [];
+      const pickBest = (list) => {
+        if (list.length === 0) return '';
+        const scoreLang = (iso) => (iso === 'pt' ? 3 : iso === 'en' ? 2 : !iso ? 1 : 0);
+        const sorted = [...list].sort((a, b) => {
+          const ls = scoreLang(b.iso_639_1) - scoreLang(a.iso_639_1);
+          if (ls !== 0) return ls;
+          return Number(b.vote_average || 0) - Number(a.vote_average || 0);
+        });
+        return sorted[0]?.file_path || '';
+      };
+      return {
+        poster_url: buildImageUrl(POSTER_BASE_URL, pickBest(posters)),
+        backdrop_url: buildImageUrl(BACKDROP_BASE_URL, pickBest(backdrops)),
+      };
+    } catch {
+      return { poster_url: '', backdrop_url: '' };
+    }
+  }
+
+  async function resolveViaFallback(normType, cleanID, { full = false, imdbID = '', fallbackTitle = '', releaseName = '' } = {}) {
+    if (imdbID) {
+      const found = await findByImdb(imdbID, normType);
+      if (found && (found.tmdbID !== cleanID || found.mediaType !== normType)) {
+        const resolved = await getDetails(found.mediaType, found.tmdbID, { full, _isFallback: true });
+        if (resolved && (resolved.poster_url || resolved.backdrop_url || resolved.overview)) {
+          return resolved;
+        }
+      }
+    }
+
+    const cleanTitle = String(fallbackTitle || '').trim();
+    const normQuery = normalizeSearchText(cleanTitle);
+    if (normQuery.length >= 3) {
+      const releaseYear = extractYearFromReleaseName(releaseName);
+      const paged = await searchPaged(cleanTitle, normType, 1);
+      const candidates = paged.items || [];
+      const pickMatch = (list) =>
+        list.find((hit) => {
+          if (!hit.poster_url) return false;
+          const normHitTitle = normalizeSearchText(hit.title);
+          const normHitOrig = normalizeSearchText(hit.original_title);
+          const exactTitle = normHitTitle === normQuery || normHitOrig === normQuery;
+          if (!exactTitle) return false;
+          if (releaseYear && hit.year && Math.abs(Number(hit.year) - Number(releaseYear)) > 1) {
+            return false;
+          }
+          return true;
+        });
+
+      let hit = pickMatch(candidates);
+      if (!hit) {
+        const multi = await searchPaged(cleanTitle, '', 1);
+        hit = pickMatch(multi.items || []);
+      }
+      if (hit && (hit.tmdb_id !== cleanID || hit.media_type !== normType)) {
+        const resolved = await getDetails(hit.media_type, hit.tmdb_id, { full, _isFallback: true });
+        if (resolved && resolved.poster_url) {
+          return resolved;
+        }
+      }
+    }
+
+    return null;
+  }
+
+  async function getDetails(
+    mediaType,
+    tmdbID,
+    { full = false, imdbID = '', fallbackTitle = '', releaseName = '', _isFallback = false } = {}
+  ) {
     if (!enabled()) return null;
     const normType = normalizeMediaType(mediaType);
     const cleanID = String(tmdbID ?? '').trim();
@@ -154,6 +283,13 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
         }
         const resp = await requestTMDB(`/${normType}/${cleanID}`, params);
         if (resp.status === 404) {
+          if (!_isFallback && (imdbID || fallbackTitle)) {
+            const rescued = await resolveViaFallback(normType, cleanID, { full, imdbID, fallbackTitle, releaseName });
+            if (rescued) {
+              detailsCache.set(key, { value: rescued, expiresAt: Date.now() + DETAILS_TTL_MS });
+              return rescued;
+            }
+          }
           detailsCache.set(key, { notFound: true, expiresAt: Date.now() + NEGATIVE_TTL_MS });
           return null;
         }
@@ -272,6 +408,29 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
           }
         }
 
+        if (!summary.poster_url && !_isFallback) {
+          const imgs = await fetchFallbackImages(normType, cleanID);
+          if (imgs.poster_url) summary.poster_url = imgs.poster_url;
+          if (!summary.backdrop_url && imgs.backdrop_url) summary.backdrop_url = imgs.backdrop_url;
+        }
+
+        if (!summary.poster_url && !_isFallback && (imdbID || fallbackTitle)) {
+          const rescued = await resolveViaFallback(normType, cleanID, {
+            full,
+            imdbID: imdbID || summary.imdb_id,
+            fallbackTitle: fallbackTitle || summary.title,
+            releaseName,
+          });
+          if (rescued && rescued.poster_url) {
+            detailsCache.set(key, { value: rescued, expiresAt: Date.now() + DETAILS_TTL_MS });
+            return rescued;
+          }
+        }
+
+        if (!summary.poster_url && summary.backdrop_url) {
+          summary.poster_url = summary.backdrop_url;
+        }
+
         detailsCache.set(key, { value: summary, expiresAt: Date.now() + DETAILS_TTL_MS });
         return summary;
       } catch {
@@ -298,7 +457,14 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
       const key = `${normType}:${cleanID}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      unique.push({ mediaType: normType, tmdbID: cleanID, key });
+      unique.push({
+        mediaType: normType,
+        tmdbID: cleanID,
+        imdbID: String(ref?.imdbID || ref?.imdb_id || '').trim(),
+        fallbackTitle: String(ref?.fallbackTitle || ref?.title || '').trim(),
+        releaseName: String(ref?.releaseName || ref?.latest_release_name || ref?.release_name || '').trim(),
+        key,
+      });
     }
 
     const concurrency = Math.min(8, unique.length);
@@ -306,7 +472,11 @@ function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.
     const workers = Array.from({ length: concurrency }, async () => {
       while (idx < unique.length) {
         const current = unique[idx++];
-        const summary = await getDetails(current.mediaType, current.tmdbID);
+        const summary = await getDetails(current.mediaType, current.tmdbID, {
+          imdbID: current.imdbID,
+          fallbackTitle: current.fallbackTitle,
+          releaseName: current.releaseName,
+        });
         if (summary) {
           out.set(current.key, summary);
         }

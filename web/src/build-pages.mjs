@@ -10,11 +10,14 @@ import {
   extractDNFromMagnet,
   extractQualityTags,
   extractYear,
+  extractYearFromReleaseName,
   humanizeProvider,
+  inferMediaType,
   isNumericId,
   normalizeMediaType,
   resolveSizeBytes,
 } from './lib/catalog-utils.mjs';
+import { normalizeSearchText } from './lib/catalog-service.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -82,16 +85,17 @@ async function saveCache(cacheFile, cacheObj) {
   await fs.rename(tmpFile, cacheFile);
 }
 
-async function fetchTMDBDetail(mediaType, tmdbID, { baseUrl, readToken, apiKey, language }) {
-  const url = new URL(`${baseUrl.replace(/\/+$/, '')}/${mediaType}/${tmdbID}`);
-  url.searchParams.set('language', language);
+async function fetchTMDBJson(endpointPath, params, { baseUrl, readToken, apiKey }) {
+  const url = new URL(`${baseUrl.replace(/\/+$/, '')}${endpointPath}`);
+  for (const [k, v] of Object.entries(params || {})) {
+    if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
+  }
   const headers = { Accept: 'application/json' };
   if (readToken) {
     headers.Authorization = `Bearer ${readToken}`;
   } else if (apiKey) {
     url.searchParams.set('api_key', apiKey);
   }
-
   for (let attempt = 0; attempt < 3; attempt++) {
     const resp = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
     if (resp.status === 429) {
@@ -99,37 +103,93 @@ async function fetchTMDBDetail(mediaType, tmdbID, { baseUrl, readToken, apiKey, 
       await new Promise((r) => setTimeout(r, Math.min(retryAfter, 5) * 1000));
       continue;
     }
-    if (resp.status === 404) {
-      return { notFound: true };
-    }
+    if (resp.status === 404) return { status: 404, payload: null };
     if (resp.status >= 500 && attempt < 2) {
       await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
       continue;
     }
-    if (!resp.ok) {
-      return null;
-    }
-
-    const payload = await resp.json();
-    const isTV = mediaType === 'tv';
-    return {
-      t: String(isTV ? (payload.name || payload.title || '') : (payload.title || payload.name || '')).trim(),
-      ot: String(isTV ? (payload.original_name || payload.original_title || '') : (payload.original_title || payload.original_name || '')).trim(),
-      ov: String(payload.overview || '').trim(),
-      pp: String(payload.poster_path || '').trim(),
-      bp: String(payload.backdrop_path || '').trim(),
-      yr: extractYear(isTV ? (payload.first_air_date || payload.release_date || '') : (payload.release_date || payload.first_air_date || '')),
-      va: Number((Number(payload.vote_average || 0)).toFixed(1)),
-      g: Array.isArray(payload.genres) ? payload.genres.map((x) => String(x?.name || '').trim()).filter(Boolean) : [],
-      rt: Number(payload.runtime || (isTV && Array.isArray(payload.episode_run_time) ? payload.episode_run_time[0] : 0) || 0),
-      tg: String(payload.tagline || '').trim(),
-      im: String(payload.imdb_id || '').trim(),
-      ns: Number(payload.number_of_seasons || 0),
-      ne: Number(payload.number_of_episodes || 0),
-      ts: Date.now(),
-    };
+    if (!resp.ok) return { status: resp.status, payload: null };
+    return { status: 200, payload: await resp.json() };
   }
-  return null;
+  return { status: 500, payload: null };
+}
+
+async function fetchTMDBDetail(mediaType, tmdbID, { baseUrl, readToken, apiKey, language, imdbID = '', _isFallback = false }) {
+  const { status, payload } = await fetchTMDBJson(`/${mediaType}/${tmdbID}`, { language }, { baseUrl, readToken, apiKey });
+  if (status === 404) {
+    if (!_isFallback && imdbID && /^tt\d+$/i.test(imdbID)) {
+      const found = await fetchTMDBJson(
+        `/find/${encodeURIComponent(imdbID)}`,
+        { external_source: 'imdb_id', language },
+        { baseUrl, readToken, apiKey }
+      );
+      if (found.status === 200 && found.payload) {
+        const list =
+          mediaType === 'tv'
+            ? (found.payload.tv_results?.length ? found.payload.tv_results : found.payload.movie_results)
+            : (found.payload.movie_results?.length ? found.payload.movie_results : found.payload.tv_results);
+        const resolvedType =
+          mediaType === 'tv'
+            ? (found.payload.tv_results?.length ? 'tv' : 'movie')
+            : (found.payload.movie_results?.length ? 'movie' : 'tv');
+        const hit = Array.isArray(list) ? list[0] : null;
+        if (hit?.id) {
+          const rescued = await fetchTMDBDetail(resolvedType, String(hit.id), {
+            baseUrl,
+            readToken,
+            apiKey,
+            language,
+            _isFallback: true,
+          });
+          if (rescued && !rescued.notFound) return rescued;
+        }
+      }
+    }
+    return { notFound: true };
+  }
+  if (status !== 200 || !payload) {
+    return null;
+  }
+
+  const isTV = mediaType === 'tv';
+  let posterPath = String(payload.poster_path || '').trim();
+  let backdropPath = String(payload.backdrop_path || '').trim();
+
+  if (!posterPath && !_isFallback) {
+    const imgs = await fetchTMDBJson(
+      `/${mediaType}/${tmdbID}/images`,
+      { include_image_language: 'pt,en,null' },
+      { baseUrl, readToken, apiKey }
+    );
+    if (imgs.status === 200 && imgs.payload) {
+      const scoreLang = (iso) => (iso === 'pt' ? 3 : iso === 'en' ? 2 : !iso ? 1 : 0);
+      const pick = (arr) => {
+        if (!Array.isArray(arr) || arr.length === 0) return '';
+        return [...arr].sort((a, b) => scoreLang(b.iso_639_1) - scoreLang(a.iso_639_1) || Number(b.vote_average || 0) - Number(a.vote_average || 0))[0]?.file_path || '';
+      };
+      posterPath = pick(imgs.payload.posters) || '';
+      if (!backdropPath) backdropPath = pick(imgs.payload.backdrops) || '';
+    }
+  }
+
+  return {
+    id: String(payload.id || tmdbID),
+    mt: mediaType,
+    t: String(isTV ? (payload.name || payload.title || '') : (payload.title || payload.name || '')).trim(),
+    ot: String(isTV ? (payload.original_name || payload.original_title || '') : (payload.original_title || payload.original_name || '')).trim(),
+    ov: String(payload.overview || '').trim(),
+    pp: posterPath || backdropPath,
+    bp: backdropPath,
+    yr: extractYear(isTV ? (payload.first_air_date || payload.release_date || '') : (payload.release_date || payload.first_air_date || '')),
+    va: Number((Number(payload.vote_average || 0)).toFixed(1)),
+    g: Array.isArray(payload.genres) ? payload.genres.map((x) => String(x?.name || '').trim()).filter(Boolean) : [],
+    rt: Number(payload.runtime || (isTV && Array.isArray(payload.episode_run_time) ? payload.episode_run_time[0] : 0) || 0),
+    tg: String(payload.tagline || '').trim(),
+    im: String(payload.imdb_id || '').trim(),
+    ns: Number(payload.number_of_seasons || 0),
+    ne: Number(payload.number_of_episodes || 0),
+    ts: Date.now(),
+  };
 }
 
 async function enrichTitlesCache(groups, cache, opts) {
@@ -171,6 +231,7 @@ async function enrichTitlesCache(groups, cache, opts) {
             readToken,
             apiKey,
             language,
+            imdbID: grp.imdbID,
           });
           if (result) {
             if (result.notFound) {
@@ -242,6 +303,13 @@ function buildExpandedTorrent(entry, tmdb) {
   };
 }
 
+function normalizeStaticBasePath(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || s === '/') return '';
+  const cleaned = s.replace(/\/+$/, '');
+  return cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+}
+
 export async function buildStaticSite(options = {}) {
   const outDir = path.resolve(options.outDir || path.resolve(__dirname, '../dist-pages'));
   const publicDir = path.resolve(options.publicDir || path.resolve(__dirname, '../public'));
@@ -252,6 +320,7 @@ export async function buildStaticSite(options = {}) {
   const apiKey = String(options.tmdbApiKey ?? process.env.TMDB_API_KEY ?? '').trim();
   const baseUrl = String(options.tmdbBaseUrl ?? process.env.TMDB_BASE_URL ?? DEFAULT_TMDB_BASE).trim();
   const language = String(options.tmdbLanguage ?? process.env.TMDB_LANGUAGE ?? 'pt-BR').trim() || 'pt-BR';
+  const basePath = normalizeStaticBasePath(options.basePath ?? process.env.GITHUB_PAGES_BASE_PATH ?? '');
   const maxTMDBFetch = Number(options.maxTMDBFetch ?? 0) || 0;
   const chunkSize = Number(options.chunkSize || TORRENT_CHUNK_SIZE);
 
@@ -262,11 +331,10 @@ export async function buildStaticSite(options = {}) {
   let totalSeries = 0;
 
   const indexed = rawItems.map((item) => {
-    const mediaType = normalizeMediaType(item.item_type) || String(item.item_type || 'movie').toLowerCase();
+    const displayName = String(item.torrent_name || item.magnet_dn || extractDNFromMagnet(item.magnet_uri) || '').trim();
+    const mediaType = inferMediaType(item, displayName) || normalizeMediaType(item.item_type) || 'movie';
     if (mediaType === 'movie') totalMovies++;
     else if (mediaType === 'tv') totalSeries++;
-
-    const displayName = String(item.torrent_name || item.magnet_dn || extractDNFromMagnet(item.magnet_uri) || '').trim();
     const providerSlug = String(item.provider_slug || '').trim();
     if (providerSlug) {
       providerCounts.set(providerSlug, (providerCounts.get(providerSlug) || 0) + 1);
@@ -332,7 +400,84 @@ export async function buildStaticSite(options = {}) {
     entry.seasons.forEach((s) => grp.seasonSet.add(s));
   }
 
+  // Deduplicate ghost groups sharing the same (itemType, imdbID) or orphan single-torrent title duplicates
+  const mergeStaticGroup = (target, donor) => {
+    if (!target || !donor || target === donor) return;
+    target.torrentCount += donor.torrentCount;
+    if (!target.imdbID && donor.imdbID) target.imdbID = donor.imdbID;
+    if (donor.latestSortTs > target.latestSortTs) {
+      target.latestSortTs = donor.latestSortTs;
+      target.latestInsertedAt = donor.latestInsertedAt;
+      target.latestReleaseName = donor.latestReleaseName;
+    }
+    for (const p of donor.providersSet) target.providersSet.add(p);
+    for (const l of donor.langSet) target.langSet.add(l);
+    for (const s of donor.seasonSet) target.seasonSet.add(s);
+    // Point donor entries to canonical tmdbID so static detail pages find all torrents
+    for (const entry of indexed) {
+      if (entry.tmdbKey === donor.tmdbKey) {
+        entry.tmdbID = target.tmdbID;
+        entry.tmdbKey = target.tmdbKey;
+        if (!entry.imdbID && target.imdbID) entry.imdbID = target.imdbID;
+      }
+    }
+  };
+
   for (const grp of groupOrder) {
+    grp.latestSortTs = Date.parse(grp.latestInsertedAt) || 0;
+  }
+
+  const droppedKeys = new Set();
+  const byImdb = new Map();
+  for (const grp of groupOrder) {
+    if (!grp.imdbID) continue;
+    const key = `${grp.itemType}:${grp.imdbID.toLowerCase()}`;
+    if (!byImdb.has(key)) byImdb.set(key, []);
+    byImdb.get(key).push(grp);
+  }
+  for (const list of byImdb.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => b.torrentCount - a.torrentCount || (Number(a.tmdbID) || 0) - (Number(b.tmdbID) || 0));
+    for (let i = 1; i < list.length; i++) {
+      mergeStaticGroup(list[0], list[i]);
+      droppedKeys.add(list[i].tmdbKey);
+    }
+  }
+
+  const multiByTitle = new Map();
+  for (const grp of groupOrder) {
+    if (droppedKeys.has(grp.tmdbKey) || grp.torrentCount < 2) continue;
+    const normTitle = normalizeSearchText(grp.fallbackTitle);
+    if (normTitle.length < 4) continue;
+    const key = `${grp.itemType}:${normTitle}`;
+    if (!multiByTitle.has(key)) multiByTitle.set(key, []);
+    multiByTitle.get(key).push(grp);
+  }
+  for (const grp of groupOrder) {
+    if (droppedKeys.has(grp.tmdbKey) || grp.imdbID || grp.torrentCount !== 1) continue;
+    const normTitle = normalizeSearchText(grp.fallbackTitle);
+    if (normTitle.length < 4) continue;
+    const candidates = multiByTitle.get(`${grp.itemType}:${normTitle}`);
+    if (!candidates?.length) continue;
+    const grpYear = extractYearFromReleaseName(grp.latestReleaseName);
+    const match = candidates.find((c) => {
+      if (grp.itemType === 'movie' && grpYear) {
+        const cy = extractYearFromReleaseName(c.latestReleaseName);
+        if (cy && cy !== grpYear) return false;
+      }
+      return true;
+    });
+    if (match) {
+      mergeStaticGroup(match, grp);
+      droppedKeys.add(grp.tmdbKey);
+    }
+  }
+
+  const finalGroups = groupOrder
+    .filter((g) => !droppedKeys.has(g.tmdbKey))
+    .sort((a, b) => b.latestSortTs - a.latestSortTs || b.tmdbKey.localeCompare(a.tmdbKey));
+
+  for (const grp of finalGroups) {
     grp.providers = Array.from(grp.providersSet);
     grp.languages = Array.from(grp.langSet).sort();
     grp.seasons = Array.from(grp.seasonSet).sort((a, b) => a - b);
@@ -344,7 +489,7 @@ export async function buildStaticSite(options = {}) {
 
   const tmdbEnabled = Boolean(readToken || apiKey);
   const cache = await loadCache(cacheFile);
-  const tmdbStats = await enrichTitlesCache(groupOrder, cache, {
+  const tmdbStats = await enrichTitlesCache(finalGroups, cache, {
     readToken,
     apiKey,
     baseUrl,
@@ -353,8 +498,8 @@ export async function buildStaticSite(options = {}) {
   });
   await saveCache(cacheFile, cache);
 
-  const movieGroups = groupOrder.filter((g) => g.itemType === 'movie');
-  const seriesGroups = groupOrder.filter((g) => g.itemType === 'tv');
+  const movieGroups = finalGroups.filter((g) => g.itemType === 'movie');
+  const seriesGroups = finalGroups.filter((g) => g.itemType === 'tv');
 
   const recentMovies = movieGroups.slice(0, 12).map((g) => buildExpandedTitle(g, cache[g.tmdbKey]));
   const recentSeries = seriesGroups.slice(0, 12).map((g) => buildExpandedTitle(g, cache[g.tmdbKey]));
@@ -379,14 +524,14 @@ export async function buildStaticSite(options = {}) {
       total_torrents: indexed.length,
       total_movies: totalMovies,
       total_series: totalSeries,
-      unique_titles: groupOrder.length,
+      unique_titles: finalGroups.length,
       tmdb_enabled: tmdbEnabled,
       catalog_generated_at: generatedAt,
       catalog_status: 'UP',
     },
   };
 
-  const compactTitles = groupOrder.map((grp) => {
+  const compactTitles = finalGroups.map((grp) => {
     const tmdb = cache[grp.tmdbKey];
     const hasTMDB = tmdb && !tmdb.notFound;
     return [
@@ -431,16 +576,32 @@ export async function buildStaticSite(options = {}) {
   await fs.mkdir(path.join(outDir, 'data'), { recursive: true });
 
   const rawIndexHtml = await fs.readFile(path.join(publicDir, 'index.html'), 'utf8');
-  const betorModeMetaRegex = /<meta\s+name=["']betor-mode["']\s+content=["'][^"']*["']\s*>/i;
-  let staticIndexHtml = betorModeMetaRegex.test(rawIndexHtml)
-    ? rawIndexHtml.replace(betorModeMetaRegex, '<meta name="betor-mode" content="static">')
-    : rawIndexHtml.replace('</head>', '  <meta name="betor-mode" content="static">\n</head>');
-  staticIndexHtml = staticIndexHtml.replace(/(href|src)=["']\/assets\//g, '$1="./assets/');
+  let staticIndexHtml = rawIndexHtml.replace(
+    /<meta\s+name="betor-mode"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="betor-mode" content="static">\n  <meta name="betor-base" content="${basePath}">`
+  );
+  if (!/name="betor-mode"/i.test(staticIndexHtml)) {
+    staticIndexHtml = staticIndexHtml.replace(
+      '</head>',
+      `  <meta name="betor-mode" content="static">\n  <meta name="betor-base" content="${basePath}">\n</head>`
+    );
+  }
+  if (basePath) {
+    staticIndexHtml = staticIndexHtml
+      .replace(/(href|src)="\/assets\//g, `$1="${basePath}/assets/`)
+      .replace(/href="\/"/g, `href="${basePath}/"`)
+      .replace(/href="\/(filmes|series|torrents|buscar)"/g, `href="${basePath}/$1"`);
+  }
+
   await fs.writeFile(path.join(outDir, 'index.html'), staticIndexHtml);
   await fs.writeFile(path.join(outDir, '404.html'), staticIndexHtml);
+  for (const routeDir of ['filmes', 'series', 'torrents', 'buscar']) {
+    await fs.mkdir(path.join(outDir, routeDir), { recursive: true });
+    await fs.writeFile(path.join(outDir, routeDir, 'index.html'), staticIndexHtml);
+  }
   await fs.writeFile(path.join(outDir, '.nojekyll'), '');
 
-  for (const file of ['styles.css', 'app.js', 'favicon.svg']) {
+  for (const file of ['styles.css', 'ui-helpers.js', 'static-catalog.js', 'app.js', 'favicon.svg']) {
     await fs.copyFile(path.join(assetsSrcDir, file), path.join(outDir, 'assets', file));
   }
   await fs.copyFile(path.join(assetsSrcDir, 'favicon.svg'), path.join(outDir, 'favicon.ico'));
@@ -469,8 +630,9 @@ export async function buildStaticSite(options = {}) {
 
   return {
     outDir,
+    basePath,
     totalTorrents: indexed.length,
-    uniqueTitles: groupOrder.length,
+    uniqueTitles: finalGroups.length,
     chunkCount,
     tmdbEnabled,
     tmdbFetched: tmdbStats.fetched,
@@ -485,6 +647,7 @@ function parseCLIArgs(argv) {
     if (arg === '--out' && argv[i + 1]) opts.outDir = argv[++i];
     else if (arg === '--cache' && argv[i + 1]) opts.cacheFile = argv[++i];
     else if (arg === '--source' && argv[i + 1]) opts.source = argv[++i];
+    else if (arg === '--base-path' && argv[i + 1] !== undefined) opts.basePath = argv[++i];
     else if (arg === '--max-tmdb-fetch' && argv[i + 1]) opts.maxTMDBFetch = Number(argv[++i]);
   }
   return opts;

@@ -10,6 +10,7 @@ import {
 } from '../src/lib/catalog-service.mjs';
 import {
   cleanFallbackTitle,
+  extractYearFromReleaseName,
   inferMediaType,
   isReleasedDate,
   isUnreleasedStatus,
@@ -343,6 +344,219 @@ test('unified TMDB + BeTor engine searches and opens TMDB-only titles like Irmã
     assert.equal(genresResp.status, 200);
     const genres = await genresResp.json();
     assert.equal(genres.genres[0].name, 'Animação');
+  } finally {
+    await closeServer(server);
+    await closeServer(mockTMDB);
+  }
+});
+
+test('catalog deduplicates ghost IMDb/title groups, rescues misclassified TV releases, and resolves missing posters via TMDB /find and /images', async () => {
+  assert.equal(inferMediaType({ item_type: 'movie', seasons: [1], tmdb_id: '1875778' }, 'Rauls S01 2026 WEB-DL 1080p'), 'tv');
+  assert.equal(extractYearFromReleaseName('Morte.Por.Encomenda.1993.720p.Dual'), '1993');
+  assert.equal(extractYearFromReleaseName('Rauls S01 2026 WEB-DL 1080p'), '2026');
+
+  const mockTMDB = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    res.setHeader('Content-Type', 'application/json');
+
+    // Canonical movie with poster
+    if (url.pathname === '/movie/1522923') {
+      res.end(
+        JSON.stringify({
+          id: 1522923,
+          title: 'Segurança em Risco',
+          release_date: '2025-05-01',
+          poster_path: '/seguranca.jpg',
+          vote_average: 6.4,
+          imdb_id: 'tt30954952',
+        })
+      );
+      return;
+    }
+
+    // Wrong TMDB ID -> 404, rescued by /find/tt0105226 -> /movie/10427
+    if (url.pathname === '/find/tt0105226') {
+      res.end(
+        JSON.stringify({
+          movie_results: [{ id: 10427, title: 'Morte por Encomenda', release_date: '1993-02-01', poster_path: '/morte.jpg' }],
+          tv_results: [],
+        })
+      );
+      return;
+    }
+
+    if (url.pathname === '/movie/10427') {
+      res.end(
+        JSON.stringify({
+          id: 10427,
+          title: 'Morte por Encomenda',
+          release_date: '1993-02-01',
+          poster_path: '/morte.jpg',
+          vote_average: 7.0,
+          imdb_id: 'tt0105226',
+        })
+      );
+      return;
+    }
+
+    // Movie missing pt-BR poster, rescued via /images fallback
+    if (url.pathname === '/movie/777001') {
+      res.end(
+        JSON.stringify({
+          id: 777001,
+          title: 'Filme Sem Capa PT',
+          release_date: '2025-01-01',
+          poster_path: null,
+          vote_average: 7.2,
+        })
+      );
+      return;
+    }
+
+    if (url.pathname === '/movie/777001/images') {
+      res.end(
+        JSON.stringify({
+          posters: [{ file_path: '/en-poster.jpg', iso_639_1: 'en', vote_average: 5.5 }],
+          backdrops: [],
+        })
+      );
+      return;
+    }
+
+    // Canonical TV series Rauls
+    if (url.pathname === '/tv/336108') {
+      res.end(
+        JSON.stringify({
+          id: 336108,
+          name: 'Rauls',
+          first_air_date: '2026-01-15',
+          poster_path: '/rauls.jpg',
+          vote_average: 8.1,
+        })
+      );
+      return;
+    }
+
+    res.statusCode = 404;
+    res.end('{}');
+  });
+
+  const tmdbBaseUrl = await startServer(mockTMDB);
+  const { server } = createAppServer({
+    betorApiUrl: '',
+    tmdbBaseUrl,
+    tmdbReadAccessToken: 'mock-token',
+    tmdbLanguage: 'pt-BR',
+    initialItems: [
+      // Duplicate IMDb ID: 2 canonical torrents + 1 ghost bogus TMDB ID torrent
+      {
+        id: 'seg-1',
+        item_type: 'movie',
+        tmdb_id: '1522923',
+        imdb_id: 'tt30954952',
+        provider_slug: 'comando-torrents',
+        magnet_uri: 'magnet:?xt=urn:btih:seg1',
+        torrent_name: 'Seguranca.em.Risco.2025.1080p.WEB-DL',
+        inserted_at: '2026-12-14 01:00:00.000000',
+      },
+      {
+        id: 'seg-2',
+        item_type: 'movie',
+        tmdb_id: '1522923',
+        imdb_id: 'tt30954952',
+        provider_slug: 'bludv',
+        magnet_uri: 'magnet:?xt=urn:btih:seg2',
+        torrent_name: 'Seguranca.em.Risco.2025.720p.WEB-DL',
+        inserted_at: '2026-12-14 01:05:00.000000',
+      },
+      {
+        id: 'seg-ghost',
+        item_type: 'movie',
+        tmdb_id: '250748',
+        imdb_id: 'tt30954952',
+        provider_slug: 'starck-filmes',
+        magnet_uri: 'magnet:?xt=urn:btih:seg3',
+        torrent_name: 'Seguranca.em.Risco.2025.WEB-DL.1080p-STARCK',
+        inserted_at: '2026-12-14 03:00:00.000000',
+      },
+      // Standalone bogus TMDB ID with valid IMDb ID -> rescued via /find/tt0105226
+      {
+        id: 'morte-1',
+        item_type: 'movie',
+        tmdb_id: '20261',
+        imdb_id: 'tt0105226',
+        provider_slug: 'rede-torrent',
+        magnet_uri: 'magnet:?xt=urn:btih:morte1',
+        torrent_name: 'Morte.Por.Encomenda.1993.720p.Dual',
+        inserted_at: '2026-12-14 02:30:00.000000',
+      },
+      // Movie whose pt-BR response has poster_path: null -> rescued via /images
+      {
+        id: 'img-1',
+        item_type: 'movie',
+        tmdb_id: '777001',
+        provider_slug: 'bludv',
+        magnet_uri: 'magnet:?xt=urn:btih:img1',
+        torrent_name: 'Filme.Sem.Capa.PT.2025.1080p',
+        inserted_at: '2026-12-14 02:00:00.000000',
+      },
+      // Misclassified movie that is actually TV series Rauls (merges into canonical tv:336108)
+      {
+        id: 'rauls-1',
+        item_type: 'tv',
+        tmdb_id: '336108',
+        provider_slug: 'comando-torrents',
+        magnet_uri: 'magnet:?xt=urn:btih:r1',
+        torrent_name: 'Rauls.S01E01.1080p.WEB-DL',
+        seasons: [1],
+        inserted_at: '2026-12-14 01:00:00.000000',
+      },
+      {
+        id: 'rauls-2',
+        item_type: 'tv',
+        tmdb_id: '336108',
+        provider_slug: 'bludv',
+        magnet_uri: 'magnet:?xt=urn:btih:r2',
+        torrent_name: 'Rauls.S01E02.1080p.WEB-DL',
+        seasons: [1],
+        inserted_at: '2026-12-14 01:10:00.000000',
+      },
+      {
+        id: 'rauls-ghost',
+        item_type: 'movie',
+        tmdb_id: '1875778',
+        provider_slug: 'starck-filmes',
+        magnet_uri: 'magnet:?xt=urn:btih:r3',
+        torrent_name: 'Rauls S01 2026 WEB-DL 1080p x264 NACIONAL 5.1',
+        seasons: [1],
+        inserted_at: '2026-12-14 04:00:00.000000',
+      },
+    ],
+  });
+  const appUrl = await startServer(server);
+
+  try {
+    const moviesResp = await (await fetch(`${appUrl}/v1/catalog/titles?item_type=movie`)).json();
+    assert.equal(moviesResp.items.length, 3, 'ghost movie duplicate and misclassified TV series must not appear as blank movies');
+    assert.equal(moviesResp.items.every((m) => Boolean(m.poster_url)), true, 'every movie card must resolve a poster_url');
+
+    const seg = moviesResp.items.find((m) => m.tmdb_id === '1522923');
+    assert.ok(seg);
+    assert.equal(seg.torrent_count, 3, 'ghost IMDb duplicate torrent must merge into canonical group');
+
+    const morte = moviesResp.items.find((m) => m.tmdb_id === '10427');
+    assert.ok(morte, 'bogus movie:20261 must resolve to canonical TMDB movie:10427 via IMDb /find');
+    assert.match(morte.poster_url, /\/morte\.jpg$/);
+
+    const imgFallback = moviesResp.items.find((m) => m.tmdb_id === '777001');
+    assert.ok(imgFallback);
+    assert.match(imgFallback.poster_url, /\/en-poster\.jpg$/);
+
+    const tvResp = await (await fetch(`${appUrl}/v1/catalog/titles?item_type=tv`)).json();
+    assert.equal(tvResp.items.length, 1);
+    assert.equal(tvResp.items[0].tmdb_id, '336108');
+    assert.equal(tvResp.items[0].torrent_count, 3, 'misclassified Rauls S01 movie must merge into canonical tv:336108');
+    assert.match(tvResp.items[0].poster_url, /\/rauls\.jpg$/);
   } finally {
     await closeServer(server);
     await closeServer(mockTMDB);
