@@ -431,10 +431,11 @@ export async function buildStaticSite(options = {}) {
   await fs.mkdir(path.join(outDir, 'data'), { recursive: true });
 
   const rawIndexHtml = await fs.readFile(path.join(publicDir, 'index.html'), 'utf8');
-  const staticIndexHtml = rawIndexHtml.replace(
-    '</head>',
-    '  <meta name="betor-mode" content="static">\n</head>'
-  );
+  const betorModeMetaRegex = /<meta\s+name=["']betor-mode["']\s+content=["'][^"']*["']\s*>/i;
+  let staticIndexHtml = betorModeMetaRegex.test(rawIndexHtml)
+    ? rawIndexHtml.replace(betorModeMetaRegex, '<meta name="betor-mode" content="static">')
+    : rawIndexHtml.replace('</head>', '  <meta name="betor-mode" content="static">\n</head>');
+  staticIndexHtml = staticIndexHtml.replace(/(href|src)=["']\/assets\//g, '$1="./assets/');
   await fs.writeFile(path.join(outDir, 'index.html'), staticIndexHtml);
   await fs.writeFile(path.join(outDir, '404.html'), staticIndexHtml);
   await fs.writeFile(path.join(outDir, '.nojekyll'), '');
