@@ -55,22 +55,30 @@ A aplicação lê as seguintes variáveis em tempo de inicialização:
 | `TORRENT_INDEXER_URL` | URL da API REST do `torrent-indexer` (Meilisearch) usada para complementar buscas e torrents em tempo real. | `https://torrent-indexer.darklyn.org` |
 | `TORRENT_INDEXER_ENABLED` | Habilita ou desabilita a consulta complementar ao `torrent-indexer`. | `true` |
 | `TORRENT_INDEXER_TIMEOUT_MS` | Tempo máximo (ms) por consulta HTTP à API do `torrent-indexer`. | `7000` |
+| `EXTRA_PROVIDERS_ENABLED` | Habilita provedores complementares (`Nyaa` animes PT-BR, `EZTV`, `YTS`, `APIBay` e opcional `DFIndexer`). | `true` |
+| `NYAA_ENABLED` / `EZTV_ENABLED` / `YTS_ENABLED` / `APIBAY_ENABLED` | Controle individual de cada fonte extra (`Nyaa` para animes, `EZTV`/`YTS`/`APIBay` para títulos internacionais ausentes no BR). | `true` |
+| `DFINDEXER_URL` | URL opcional de uma instância self-hosted/Docker de `DFlexy/dfindexer` (ex.: `http://localhost:7006`). | vazio (desabilitado) |
+| `DFINDEXER_SCRAPERS` | Scrapers consultados quando `DFINDEXER_URL` está configurada. | `torrentclaw,starck,rede,comando` |
+| `DFINDEXER_USE_FLARESOLVERR` | Encaminha `?use_flaresolverr=true` ao `dfindexer`. | `false` |
 
-A sincronização principal do catálogo continua usando o endpoint público do BeTor, enquanto as buscas, browse de torrents e páginas de detalhe combinam resultados deduplicados por `info_hash` com o `torrent-indexer`.
+A sincronização principal do catálogo continua usando o endpoint público do BeTor, enquanto as buscas, browse de torrents e páginas de detalhe combinam resultados deduplicados por `info_hash` com `torrent-indexer`, `Nyaa` (animes PT-BR/Dual), `EZTV`, `YTS`, `APIBay` e `DFIndexer` (opcional), priorizando áudio `PT-BR` acima de releases internacionais.
+
+Nos endpoints de busca (`/v1/search/`), todos os itens passam a expor `normalized_title` no padrão Sonarr/Radarr (`S02E01`, `[Brazilian]`, `[Eng]`, `[Jap]`), com suporte opcional a `?format=arr` para sobrescrever `torrent_name`.
 
 ## Estrutura do Repositório
 
 ```text
 ├── cmd/server/            # Entrypoint HTTP da API Go
 ├── internal/
-│   ├── catalog/           # Agregação de títulos e busca híbrida (/v1/catalog/)
+│   ├── catalog/           # Agregação de títulos, ordenação PT-BR/seeds e busca híbrida (/v1/catalog/)
 │   ├── health/            # Health check (/health)
-│   ├── search/            # Sincronização em memória e API Prowlarr (/v1/search/)
+│   ├── providers/         # Clientes HTTP limpos para Nyaa, EZTV, YTS, APIBay e DFIndexer opcional
+│   ├── search/            # Sincronização em memória, normalizer Sonarr/Radarr e API Prowlarr (/v1/search/)
 │   ├── tmdb/              # Cliente TMDB v3 com cache
 │   └── torrentindexer/    # Cliente HTTP limpo para a API REST do torrent-indexer
 ├── web/                   # Frontend HTML/CSS/JS + servidor Node.js + gerador GitHub Pages
 │   ├── public/            # index.html e assets/ (app.js, styles.css, favicon.svg)
-│   ├── src/               # server.js, build-pages.mjs e lib/ (catalog-service, torrent-indexer, utils)
+│   ├── src/               # server.js, build-pages.mjs e lib/ (catalog-service, release-normalizer, providers/)
 │   └── tests/             # Testes automatizados (node --test)
 ├── docs/                  # OpenAPI, amostras JSON (betor/samples/) e guias Prowlarr
 ├── betor-search.yml       # Definição Cardigann/Prowlarr

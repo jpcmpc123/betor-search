@@ -89,6 +89,12 @@ export function humanizeProvider(slug) {
     'vaca-torrent': 'Vaca Torrent',
     'filme-torrent': 'Filme Torrent',
     'torrent-indexer': 'Torrent Indexer',
+    nyaa: 'Nyaa (Animes)',
+    eztv: 'EZTV',
+    yts: 'YTS',
+    apibay: 'The Pirate Bay',
+    dfindexer: 'DF Indexer',
+    torrentclaw: 'TorrentClaw',
   };
   if (clean in known) return known[clean];
   return (
@@ -98,6 +104,30 @@ export function humanizeProvider(slug) {
       .map((p) => p[0].toUpperCase() + p.slice(1))
       .join(' ') || slug
   );
+}
+
+export const DEFAULT_PUBLIC_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://tracker.openbittorrent.com:6969/announce',
+  'udp://exodus.desync.com:6969/announce',
+];
+
+export function buildMagnetUri(infoHash, displayName = '', trackers = DEFAULT_PUBLIC_TRACKERS) {
+  const cleanHash = String(infoHash ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$|^[a-z2-7]{32}$/i.test(cleanHash)) return '';
+  const parts = [`magnet:?xt=urn:btih:${cleanHash}`];
+  const dn = String(displayName ?? '').trim();
+  if (dn) parts.push(`dn=${encodeURIComponent(dn)}`);
+  const seen = new Set();
+  for (const tr of trackers || []) {
+    const cleanTr = String(tr ?? '').trim();
+    if (!cleanTr || seen.has(cleanTr)) continue;
+    seen.add(cleanTr);
+    parts.push(`tr=${encodeURIComponent(cleanTr)}`);
+  }
+  return parts.join('&');
 }
 
 export function extractImdbId(raw) {

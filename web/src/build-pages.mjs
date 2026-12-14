@@ -22,6 +22,7 @@ import {
   createTorrentIndexerClient,
   dedupeAndMergeRawItems,
 } from './lib/torrent-indexer.mjs';
+import { createExtraProvidersClient } from './lib/providers/international.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -405,6 +406,9 @@ export async function buildStaticSite(options = {}) {
     options.torrentIndexer !== undefined ||
     options.torrentIndexerUrl !== undefined ||
     options.torrentIndexerEnabled !== undefined;
+  const hasExplicitExtraProviders =
+    options.extraProviders !== undefined ||
+    options.extraProvidersEnabled !== undefined;
 
   const torrentIndexer =
     options.torrentIndexer ||
@@ -413,6 +417,16 @@ export async function buildStaticSite(options = {}) {
       enabled: !isRemoteSource && !hasExplicitTorrentIndexer ? false : options.torrentIndexerEnabled,
       timeoutMs: options.torrentIndexerTimeoutMs ?? 8000,
       delayMs: options.torrentIndexerDelayMs ?? 450,
+    });
+  const extraProviders =
+    options.extraProviders ||
+    createExtraProvidersClient({
+      enabled: !isRemoteSource && !hasExplicitExtraProviders ? false : options.extraProvidersEnabled,
+      nyaaEnabled: options.nyaaEnabled,
+      dfindexerUrl: options.dfindexerUrl,
+      dfindexerScrapers: options.dfindexerScrapers,
+      dfindexerUseFlareSolverr: options.dfindexerUseFlareSolverr,
+      timeoutMs: options.extraProvidersTimeoutMs ?? 8000,
     });
 
   const { items: betorRawItems, generatedAt } = await fetchBeTorDump(source);
@@ -430,6 +444,24 @@ export async function buildStaticSite(options = {}) {
       }
     } catch (err) {
       console.warn(`Warning: torrent-indexer batch fetch failed (${err?.message || err}); continuing with BeTor dump`);
+    }
+  }
+
+  let extraAddedCount = 0;
+  if (extraProviders.enabled() && typeof extraProviders.fetchBatchForStaticBuild === 'function') {
+    try {
+      const extraBatchItems = await extraProviders.fetchBatchForStaticBuild();
+      if (extraBatchItems.length > 0) {
+        const extraMerge = dedupeAndMergeRawItems(mergeStats.items, extraBatchItems);
+        mergeStats = {
+          items: extraMerge.items,
+          addedCount: mergeStats.addedCount + extraMerge.addedCount,
+          enrichedCount: mergeStats.enrichedCount + extraMerge.enrichedCount,
+        };
+        extraAddedCount = extraMerge.addedCount;
+      }
+    } catch (err) {
+      console.warn(`Warning: extra providers batch fetch failed (${err?.message || err}); continuing`);
     }
   }
 
@@ -578,6 +610,8 @@ export async function buildStaticSite(options = {}) {
       tmdb_enabled: tmdbEnabled,
       torrent_indexer_enabled: torrentIndexer.enabled(),
       torrent_indexer_added: mergeStats.addedCount,
+      extra_providers_added: extraAddedCount,
+      extra_providers: extraProviders.status(),
       catalog_generated_at: generatedAt,
       catalog_status: 'UP',
     },
@@ -661,7 +695,7 @@ export async function buildStaticSite(options = {}) {
       e.providerURL,
       e.numSeeds,
       e.numPeers,
-      e.source === 'torrent-indexer' ? 'torrent-indexer' : '',
+      e.source && e.source !== 'betor' ? e.source : '',
     ]);
     await fs.writeFile(path.join(outDir, 'data', `torrents-${c}.json`), JSON.stringify(slice));
   }
@@ -676,6 +710,7 @@ export async function buildStaticSite(options = {}) {
     tmdbErrors: tmdbStats.errors,
     torrentIndexerAdded: mergeStats.addedCount,
     torrentIndexerEnriched: mergeStats.enrichedCount,
+    extraProvidersAdded: extraAddedCount,
     imdbResolved: imdbStats.resolved,
   };
 }
@@ -689,6 +724,7 @@ function parseCLIArgs(argv) {
     else if (arg === '--source' && argv[i + 1]) opts.source = argv[++i];
     else if (arg === '--max-tmdb-fetch' && argv[i + 1]) opts.maxTMDBFetch = Number(argv[++i]);
     else if (arg === '--no-torrent-indexer') opts.torrentIndexerEnabled = false;
+    else if (arg === '--no-extra-providers') opts.extraProvidersEnabled = false;
     else if (arg === '--torrent-indexer-url' && argv[i + 1]) opts.torrentIndexerUrl = argv[++i];
   }
   return opts;
@@ -699,6 +735,6 @@ if (isMain) {
   const cliOpts = parseCLIArgs(process.argv.slice(2));
   const result = await buildStaticSite(cliOpts);
   console.log(
-    `Built GitHub Pages site in ${result.outDir}: ${result.totalTorrents} torrents, ${result.uniqueTitles} titles, ${result.chunkCount} chunks (tmdb_enabled=${result.tmdbEnabled}, tmdb_fetched=${result.tmdbFetched}, tmdb_errors=${result.tmdbErrors}, ti_added=${result.torrentIndexerAdded}, ti_enriched=${result.torrentIndexerEnriched}, imdb_resolved=${result.imdbResolved})`
+    `Built GitHub Pages site in ${result.outDir}: ${result.totalTorrents} torrents, ${result.uniqueTitles} titles, ${result.chunkCount} chunks (tmdb_enabled=${result.tmdbEnabled}, tmdb_fetched=${result.tmdbFetched}, tmdb_errors=${result.tmdbErrors}, ti_added=${result.torrentIndexerAdded}, ti_enriched=${result.torrentIndexerEnriched}, extra_added=${result.extraProvidersAdded}, imdb_resolved=${result.imdbResolved})`
   );
 }

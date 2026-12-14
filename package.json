@@ -9,8 +9,8 @@
   "scripts": {
     "dev": "node web/src/server.js",
     "start": "node web/src/server.js",
-    "build": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/lib/torrent-indexer.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/app.js",
-    "lint": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/lib/torrent-indexer.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/app.js",
+    "build": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/lib/release-normalizer.mjs && node --check web/src/lib/torrent-indexer.mjs && node --check web/src/lib/providers/nyaa.mjs && node --check web/src/lib/providers/dfindexer.mjs && node --check web/src/lib/providers/international.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/app.js",
+    "lint": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/lib/release-normalizer.mjs && node --check web/src/lib/torrent-indexer.mjs && node --check web/src/lib/providers/nyaa.mjs && node --check web/src/lib/providers/dfindexer.mjs && node --check web/src/lib/providers/international.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/app.js",
     "test": "node --test web/tests/*.test.js",
     "build:pages": "node web/src/build-pages.mjs"
   }

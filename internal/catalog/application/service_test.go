@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	providersApplication "betor-search/internal/providers/application"
 	searchApplication "betor-search/internal/search/application"
 	tmdbApplication "betor-search/internal/tmdb/application"
 )
@@ -415,5 +416,90 @@ func TestService_TorrentIndexerMergeAndDeduplication(t *testing.T) {
 	}
 	if !foundEnrichedBetor || !foundVaca {
 		t.Fatalf("missing expected merged entries: betor=%v vaca=%v", foundEnrichedBetor, foundVaca)
+	}
+}
+
+type stubExtraProviders struct {
+	searchRes []searchApplication.Item
+	titleRes  []searchApplication.Item
+}
+
+func (s *stubExtraProviders) Enabled() bool { return true }
+func (s *stubExtraProviders) Status() providersApplication.ProviderStatus {
+	return providersApplication.ProviderStatus{Nyaa: true, EZTV: true, YTS: true, APIBay: true}
+}
+func (s *stubExtraProviders) Search(_ context.Context, _, _ string, _ int) ([]searchApplication.Item, error) {
+	return s.searchRes, nil
+}
+func (s *stubExtraProviders) SearchForTitle(_ context.Context, _, _, _, _, _ string, _ int) ([]searchApplication.Item, error) {
+	return s.titleRes, nil
+}
+
+func TestExtraProvidersIntegrationAndPTBRPriority(t *testing.T) {
+	now := time.Now().UTC()
+	src := &stubCatalogSource{
+		status: "UP",
+		meta:   searchApplication.CatalogMetadata{ItemsTotal: 1, GeneratedAt: now},
+		items: []searchApplication.Item{
+			{
+				ID:              "betor-rehearsal",
+				ItemType:        "tv",
+				TMDBID:          "204284",
+				IMDBID:          "tt10802170",
+				ProviderSlug:    "comando-torrents",
+				MagnetURI:       "magnet:?xt=urn:btih:5555555555555555555555555555555555555555",
+				TorrentName:     "O.Ensaio.S01E01.WEB-DL.1080p.DUAL.PT-BR",
+				Languages:       []string{"pt-BR", "en"},
+				Seasons:         []int{1},
+				TorrentNumSeeds: 5,
+				InsertedAt:      now,
+			},
+		},
+	}
+	tmdb := &stubTMDBClient{
+		enabled: true,
+		details: map[string]tmdbApplication.MediaSummary{
+			"tv:204284": {
+				TMDBID:        "204284",
+				IMDBID:        "tt10802170",
+				MediaType:     "tv",
+				Title:         "O Ensaio",
+				OriginalTitle: "The Rehearsal",
+				Year:          "2022",
+			},
+		},
+	}
+	extra := &stubExtraProviders{
+		titleRes: []searchApplication.Item{
+			{
+				ID:              "eztv:1111111111111111111111111111111111111111",
+				ItemType:        "tv",
+				IMDBID:          "tt10802170",
+				ProviderSlug:    "eztv",
+				MagnetURI:       "magnet:?xt=urn:btih:1111111111111111111111111111111111111111",
+				TorrentName:     "The.Rehearsal.S01E01.1080p.WEB.h264",
+				Languages:       []string{"en"},
+				Seasons:         []int{1},
+				TorrentNumSeeds: 250,
+				InsertedAt:      now.Add(time.Hour),
+			},
+		},
+	}
+
+	svc := NewService(src, tmdb)
+	svc.SetExtraProviders(extra)
+
+	detail, err := svc.TitleDetail(context.Background(), "tv", "204284")
+	if err != nil {
+		t.Fatalf("TitleDetail error: %v", err)
+	}
+	if len(detail.Torrents) != 2 {
+		t.Fatalf("expected 2 merged torrents, got %d", len(detail.Torrents))
+	}
+	if detail.Torrents[0].Source != "betor" {
+		t.Fatalf("expected PT-BR release sorted first even with fewer seeds, got source=%s", detail.Torrents[0].Source)
+	}
+	if detail.Torrents[0].NormalizedTitle == "" {
+		t.Fatal("expected normalized_title populated on EnrichedTorrent")
 	}
 }

@@ -99,6 +99,264 @@ function toThumb(url, size = 'w185') {
   return url.replace(/^(https:\/\/image\.tmdb\.org\/t\/p\/)[^/]+(\/.*)$/, `$1${size}$2`);
 }
 
+const PUBLIC_TRACKERS_CLIENT = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.bittor.pw:1337/announce',
+];
+
+const liveStatsCache = new Map();
+const liveFallbackCache = new Map();
+
+function base32ToHexClient(b32) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const clean = String(b32 || '').toUpperCase().replace(/=+$/, '');
+  let bits = '';
+  for (const ch of clean) {
+    const idx = alphabet.indexOf(ch);
+    if (idx === -1) return '';
+    bits += idx.toString(2).padStart(5, '0');
+  }
+  let hex = '';
+  for (let i = 0; i + 4 <= bits.length; i += 4) {
+    hex += Number.parseInt(bits.slice(i, i + 4), 2).toString(16);
+  }
+  return hex.length === 40 ? hex.toLowerCase() : '';
+}
+
+function extractHashFromMagnet(magnetUri) {
+  const m = String(magnetUri || '').match(/btih:([a-zA-Z0-9]{32,40})/i);
+  if (!m) return '';
+  const raw = m[1];
+  if (raw.length === 40 && /^[a-f0-9]{40}$/i.test(raw)) return raw.toLowerCase();
+  if (raw.length === 32) return base32ToHexClient(raw);
+  return '';
+}
+
+function buildClientMagnet(hash, title) {
+  const cleanHash = String(hash || '').toLowerCase().trim();
+  if (!cleanHash) return '';
+  let uri = `magnet:?xt=urn:btih:${cleanHash}`;
+  if (title) uri += `&dn=${encodeURIComponent(title)}`;
+  for (const tr of PUBLIC_TRACKERS_CLIENT) {
+    uri += `&tr=${encodeURIComponent(tr)}`;
+  }
+  return uri;
+}
+
+function isBrazilianLangItem(item) {
+  const langs = Array.isArray(item?.languages) ? item.languages : [];
+  for (const l of langs) {
+    const lower = String(l || '').toLowerCase();
+    if (lower.includes('pt-br') || lower === 'pt' || lower.includes('portug') || lower.includes('dual')) {
+      return true;
+    }
+  }
+  const name = String(item?.release_name || '').toLowerCase();
+  return /\b(dual[\s._-]*audio|dublado|pt[\s._-]?br|legendado)\b/.test(name);
+}
+
+function isEnglishLangItem(item) {
+  const langs = Array.isArray(item?.languages) ? item.languages : [];
+  return langs.some((l) => String(l || '').toLowerCase().startsWith('en'));
+}
+
+function formatLanguageBadge(item) {
+  const isBr = isBrazilianLangItem(item);
+  const langs = Array.isArray(item?.languages) ? item.languages.map((l) => String(l).toLowerCase()) : [];
+  const hasDual = langs.includes('en') && isBr || /dual/i.test(item?.release_name || '');
+  if (hasDual) return { label: 'Dual Áudio / PT-BR', isBr: true };
+  if (isBr) return { label: 'Português', isBr: true };
+  if (langs.some((l) => l.startsWith('ja'))) return { label: 'Japonês', isBr: false };
+  if (langs.some((l) => l.startsWith('es'))) return { label: 'Espanhol', isBr: false };
+  if (langs.some((l) => l.startsWith('en'))) return { label: 'Inglês', isBr: false };
+  return null;
+}
+
+function sortTitleTorrents(list, sortMode = 'best') {
+  const copy = [...list];
+  copy.sort((a, b) => {
+    if (sortMode === 'seeds') {
+      const ds = Number(b.num_seeds || 0) - Number(a.num_seeds || 0);
+      if (ds !== 0) return ds;
+      const dBr = (isBrazilianLangItem(b) ? 1 : 0) - (isBrazilianLangItem(a) ? 1 : 0);
+      if (dBr !== 0) return dBr;
+      return (Date.parse(b.inserted_at || '') || 0) - (Date.parse(a.inserted_at || '') || 0);
+    }
+    if (sortMode === 'recent') {
+      const dt = (Date.parse(b.inserted_at || '') || 0) - (Date.parse(a.inserted_at || '') || 0);
+      if (dt !== 0) return dt;
+      return Number(b.num_seeds || 0) - Number(a.num_seeds || 0);
+    }
+    const dBr = (isBrazilianLangItem(b) ? 1 : 0) - (isBrazilianLangItem(a) ? 1 : 0);
+    if (dBr !== 0) return dBr;
+    const ds = Number(b.num_seeds || 0) - Number(a.num_seeds || 0);
+    if (ds !== 0) return ds;
+    return (Date.parse(b.inserted_at || '') || 0) - (Date.parse(a.inserted_at || '') || 0);
+  });
+  return copy;
+}
+
+async function fetchLiveStatsForHash(hash, signal) {
+  if (!hash) return null;
+  if (liveStatsCache.has(hash)) return liveStatsCache.get(hash);
+  try {
+    const res = await fetch(`https://torrent-stats.dgls.me/torrents/${encodeURIComponent(hash)}`, {
+      signal: signal || AbortSignal.timeout(4500),
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      liveStatsCache.set(hash, null);
+      return null;
+    }
+    const payload = await res.json();
+    const rows = Array.isArray(payload?.tracker_stats) ? payload.tracker_stats : [];
+    let bestSeeds = Number(payload?.seeds || 0);
+    let bestPeers = Number(payload?.peers || 0);
+    for (const st of rows) {
+      const s = Number(st?.seeds || 0);
+      const p = Number(st?.peers || 0);
+      if (s > bestSeeds) bestSeeds = s;
+      if (p > bestPeers) bestPeers = p;
+    }
+    const result = { seeds: bestSeeds, peers: bestPeers };
+    liveStatsCache.set(hash, result);
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+async function enrichTorrentsWithLiveStats(torrents, signal, onUpdated) {
+  const candidates = [];
+  for (const item of torrents) {
+    if (Number(item?.num_seeds || 0) > 0) continue;
+    const hash = extractHashFromMagnet(item?.magnet_uri);
+    if (!hash) continue;
+    candidates.push({ item, hash });
+    if (candidates.length >= 15) break;
+  }
+  if (candidates.length === 0) return;
+
+  let cursor = 0;
+  let updatedAny = false;
+  const worker = async () => {
+    while (cursor < candidates.length) {
+      if (signal?.aborted) return;
+      const current = candidates[cursor++];
+      const stats = await fetchLiveStatsForHash(current.hash, signal);
+      if (stats && (stats.seeds > 0 || stats.peers > 0)) {
+        current.item.num_seeds = stats.seeds;
+        current.item.num_peers = stats.peers;
+        updatedAny = true;
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker()]);
+  if (updatedAny && !signal?.aborted && typeof onUpdated === 'function') {
+    onUpdated();
+  }
+}
+
+async function fetchClientFallbacks(titleObj, signal) {
+  const imdb = String(titleObj?.imdb_id || '').trim().toLowerCase();
+  if (!imdb) return [];
+  const cacheKey = `${titleObj.item_type}:${imdb}`;
+  if (liveFallbackCache.has(cacheKey)) return liveFallbackCache.get(cacheKey);
+
+  const items = [];
+  if (titleObj.item_type === 'tv') {
+    const digits = imdb.replace(/^tt/i, '').replace(/\D/g, '');
+    if (digits) {
+      try {
+        const res = await fetch(`https://eztvx.to/api/get-torrents?imdb_id=${encodeURIComponent(digits)}&limit=50`, {
+          signal: signal || AbortSignal.timeout(6000),
+          headers: { Accept: 'application/json' },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const rows = Array.isArray(data?.torrents) ? data.torrents : [];
+          for (const row of rows) {
+            const name = String(row.title || row.filename || '').trim();
+            const magnet = String(row.magnet_url || '').trim() || buildClientMagnet(row.hash, name);
+            if (!name || !magnet) continue;
+            const s = Number.parseInt(row.season, 10);
+            const seasons = Number.isFinite(s) && s > 0 ? [s] : [];
+            items.push({
+              id: `eztv:${row.hash || row.id || name}`,
+              item_type: 'tv',
+              tmdb_id: titleObj.tmdb_id || '',
+              imdb_id: imdb,
+              title: titleObj.title || name,
+              year: titleObj.year || '',
+              release_name: name,
+              provider_slug: 'eztv',
+              provider_label: 'EZTV',
+              provider_url: row.torrent_url || '',
+              magnet_uri: magnet,
+              languages: ['en'],
+              seasons,
+              size_bytes: Number(row.size_bytes || 0),
+              quality_tags: /\b(2160p|1080p|720p|4k)\b/i.test(name) ? [name.match(/\b(2160p|1080p|720p|4k)\b/i)[1]] : [],
+              num_seeds: Number(row.seeds || 0),
+              num_peers: Number(row.peers || 0),
+              source: 'eztv',
+              inserted_at: row.date_released_unix ? new Date(Number(row.date_released_unix) * 1000).toISOString() : '',
+            });
+          }
+        }
+      } catch {
+        // Ignore CORS/network timeout quietly
+      }
+    }
+  } else if (titleObj.item_type === 'movie') {
+    try {
+      const res = await fetch(`https://yts.pw/api/v2/list_movies.json?query_term=${encodeURIComponent(imdb)}`, {
+        signal: signal || AbortSignal.timeout(6000),
+        headers: { Accept: 'application/json' },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const movies = Array.isArray(data?.data?.movies) ? data.data.movies : [];
+        for (const m of movies) {
+          for (const t of Array.isArray(m.torrents) ? m.torrents : []) {
+            if (!t?.hash) continue;
+            const rel = `${m.title || titleObj.title} ${m.year || ''} ${t.quality || ''} ${t.type || ''} YTS`.trim();
+            items.push({
+              id: `yts:${String(t.hash).toLowerCase()}`,
+              item_type: 'movie',
+              tmdb_id: titleObj.tmdb_id || '',
+              imdb_id: imdb,
+              title: titleObj.title || m.title || '',
+              year: titleObj.year || String(m.year || ''),
+              release_name: rel,
+              provider_slug: 'yts',
+              provider_label: 'YTS',
+              provider_url: t.url || m.url || '',
+              magnet_uri: buildClientMagnet(t.hash, rel),
+              languages: ['en'],
+              seasons: [],
+              size_bytes: Number(t.size_bytes || 0),
+              quality_tags: [t.quality, t.type].filter(Boolean),
+              num_seeds: Number(t.seeds || 0),
+              num_peers: Number(t.peers || 0),
+              source: 'yts',
+              inserted_at: t.date_uploaded || '',
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore CORS/network timeout quietly
+    }
+  }
+
+  liveFallbackCache.set(cacheKey, items);
+  return items;
+}
+
 function normalizeSearchText(input) {
   return String(input || '')
     .toLowerCase()
@@ -665,6 +923,10 @@ function renderTorrentRow(item, { showThumb = true } = {}) {
   const peers = Number(item.num_peers || 0);
 
   const metaItems = [];
+  const langBadge = formatLanguageBadge(item);
+  if (langBadge) {
+    metaItems.push(`<span class="torrent-lang-badge ${langBadge.isBr ? 'is-br' : ''}">${esc(langBadge.label)}</span>`);
+  }
   if (item.provider_label) metaItems.push(esc(item.provider_label));
   if (seasonsStr) metaItems.push(esc(seasonsStr));
   if (sizeStr) metaItems.push(esc(sizeStr));
@@ -1278,8 +1540,7 @@ async function renderDetail(mediaType, tmdbID, signal) {
 
   const data = await fetchJSON(`/v1/catalog/title/${encodeURIComponent(mediaType)}/${encodeURIComponent(tmdbID)}`, { signal });
   const t = data.title;
-  const torrents = Array.isArray(data.torrents) ? data.torrents : [];
-  const seasons = Array.isArray(data.available_seasons) ? data.available_seasons : [];
+  const allTorrents = sortTitleTorrents(Array.isArray(data.torrents) ? data.torrents : [], 'best');
   const recommendations = Array.isArray(data.recommendations) ? data.recommendations : [];
   const cast = Array.isArray(t.cast) ? t.cast : [];
   const seasonsInfo = Array.isArray(t.seasons_info) ? t.seasons_info : [];
@@ -1365,41 +1626,7 @@ async function renderDetail(mediaType, tmdbID, signal) {
     </section>
 
     <section class="section">
-      <div class="container">
-        <div class="section-header">
-          <div>
-            <h2 class="section-title">Torrents disponíveis (${fmtNumber(torrents.length)})</h2>
-            <p class="section-sub">${torrents.length > 0 ? 'Selecione o release desejado (BeTor e Torrent Indexer) para abrir ou copiar o link magnet' : 'Índice atualizado automaticamente a partir dos provedores BeTor e Torrent Indexer'}</p>
-          </div>
-        </div>
-
-        ${
-          torrents.length > 0
-            ? `
-              ${
-                seasons.length > 1
-                  ? `
-                <div class="season-tabs" id="detail-season-tabs">
-                  <button type="button" class="season-tab active" data-season="all">Todas (${torrents.length})</button>
-                  ${seasons.map((s) => `<button type="button" class="season-tab" data-season="${s}">Temporada ${s}</button>`).join('')}
-                </div>`
-                  : ''
-              }
-              <div class="torrent-list" id="detail-torrent-list">
-                ${torrents.map((item) => renderTorrentRow(item, { showThumb: false })).join('')}
-              </div>
-            `
-            : `
-              <div class="empty-box">
-                <h2 class="empty-title">Ainda sem torrents indexados para este título</h2>
-                <p class="empty-desc">Este título faz parte do catálogo completo TMDB, mas nenhum provedor indexado pelo BeTor ou Torrent Indexer publicou links magnet para ele até o momento.</p>
-                <div class="empty-actions">
-                  <a href="${esc(routeHref(`/torrents?q=${encodeURIComponent(t.title)}`))}" class="btn btn-ghost" data-route="/torrents?q=${encodeURIComponent(t.title)}" data-link>Buscar "${esc(t.title)}" nos releases</a>
-                </div>
-              </div>
-            `
-        }
-      </div>
+      <div class="container" id="detail-torrents-panel"></div>
     </section>
 
     ${
@@ -1481,18 +1708,149 @@ async function renderDetail(mediaType, tmdbID, signal) {
     }
   `;
 
-  const tabsEl = document.getElementById('detail-season-tabs');
-  const listEl = document.getElementById('detail-torrent-list');
-  if (tabsEl && listEl) {
-    tabsEl.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-season]');
-      if (!btn) return;
-      tabsEl.querySelectorAll('.season-tab').forEach((b) => b.classList.remove('active'));
-      btn.classList.add('active');
-      const sel = btn.dataset.season;
-      const filtered = sel === 'all' ? torrents : torrents.filter((item) => Array.isArray(item.seasons) && item.seasons.includes(Number(sel)));
-      listEl.innerHTML = filtered.map((item) => renderTorrentRow(item, { showThumb: false })).join('');
+  let activeSeason = 'all';
+  let activeLang = 'all';
+  let activeSort = 'best';
+  let liveNote = '';
+
+  const panelEl = document.getElementById('detail-torrents-panel');
+  const renderPanel = () => {
+    if (!panelEl || signal?.aborted) return;
+
+    const seasonSet = new Set();
+    let brCount = 0;
+    let enCount = 0;
+    for (const item of allTorrents) {
+      if (Array.isArray(item.seasons)) {
+        item.seasons.forEach((s) => seasonSet.add(s));
+      }
+      if (isBrazilianLangItem(item)) brCount++;
+      else if (isEnglishLangItem(item)) enCount++;
+    }
+    const seasons = Array.from(seasonSet).sort((a, b) => a - b);
+
+    let filtered = allTorrents;
+    if (activeSeason !== 'all') {
+      const selNum = Number(activeSeason);
+      filtered = filtered.filter((item) => Array.isArray(item.seasons) && item.seasons.includes(selNum));
+    }
+    if (activeLang === 'br') {
+      filtered = filtered.filter(isBrazilianLangItem);
+    } else if (activeLang === 'intl') {
+      filtered = filtered.filter((item) => !isBrazilianLangItem(item));
+    }
+    const ordered = sortTitleTorrents(filtered, activeSort);
+
+    panelEl.innerHTML = `
+      <div class="section-header">
+        <div>
+          <h2 class="section-title">Torrents disponíveis (${fmtNumber(allTorrents.length)})</h2>
+          <p class="section-sub">${allTorrents.length > 0 ? 'Releases agregados de fontes brasileiras e internacionais, priorizando PT-BR e seeds ativos' : 'Índice multi-provedores BeTor, Nyaa, EZTV, YTS e Torrent Indexer'}</p>
+          ${liveNote ? `<div class="live-enrich-note">${esc(liveNote)}</div>` : ''}
+        </div>
+      </div>
+
+      ${
+        allTorrents.length > 0
+          ? `
+            <div class="detail-toolbar">
+              <div class="lang-pills" id="detail-lang-pills">
+                <button type="button" class="lang-pill ${activeLang === 'all' ? 'active' : ''}" data-lang="all">Todos (${allTorrents.length})</button>
+                ${brCount > 0 ? `<button type="button" class="lang-pill ${activeLang === 'br' ? 'active' : ''}" data-lang="br">Português / Dual (${brCount})</button>` : ''}
+                ${enCount > 0 || (allTorrents.length - brCount > 0) ? `<button type="button" class="lang-pill ${activeLang === 'intl' ? 'active' : ''}" data-lang="intl">Inglês / Original (${allTorrents.length - brCount})</button>` : ''}
+              </div>
+              <label class="detail-sort-wrap">
+                <span>Ordenar:</span>
+                <select class="select-control" id="detail-sort-select" aria-label="Ordenar torrents">
+                  <option value="best" ${activeSort === 'best' ? 'selected' : ''}>Melhor opção (PT-BR + Seeds)</option>
+                  <option value="seeds" ${activeSort === 'seeds' ? 'selected' : ''}>Mais seeds</option>
+                  <option value="recent" ${activeSort === 'recent' ? 'selected' : ''}>Mais recentes</option>
+                </select>
+              </label>
+            </div>
+            ${
+              seasons.length > 1
+                ? `
+              <div class="season-tabs" id="detail-season-tabs">
+                <button type="button" class="season-tab ${activeSeason === 'all' ? 'active' : ''}" data-season="all">Todas (${allTorrents.length})</button>
+                ${seasons.map((s) => `<button type="button" class="season-tab ${activeSeason === String(s) ? 'active' : ''}" data-season="${s}">Temporada ${s}</button>`).join('')}
+              </div>`
+                : ''
+            }
+            ${
+              ordered.length > 0
+                ? `<div class="torrent-list" id="detail-torrent-list">${ordered.map((item) => renderTorrentRow(item, { showThumb: false })).join('')}</div>`
+                : `<div class="empty-box"><h2 class="empty-title">Nenhum release neste filtro</h2><p class="empty-desc">Troque o filtro de idioma ou temporada para ver outras opções.</p></div>`
+            }
+          `
+          : `
+            <div class="empty-box">
+              <h2 class="empty-title">Ainda sem torrents indexados para este título</h2>
+              <p class="empty-desc">Nenhum provedor retornou links magnet para este título até o momento.</p>
+              <div class="empty-actions">
+                <a href="${esc(routeHref(`/torrents?q=${encodeURIComponent(t.title)}`))}" class="btn btn-ghost" data-route="/torrents?q=${encodeURIComponent(t.title)}" data-link>Buscar "${esc(t.title)}" nos releases</a>
+              </div>
+            </div>
+          `
+      }
+    `;
+
+    const langPillsEl = document.getElementById('detail-lang-pills');
+    if (langPillsEl) {
+      langPillsEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-lang]');
+        if (!btn) return;
+        activeLang = btn.dataset.lang;
+        renderPanel();
+      });
+    }
+    const sortSel = document.getElementById('detail-sort-select');
+    if (sortSel) {
+      sortSel.addEventListener('change', () => {
+        activeSort = sortSel.value || 'best';
+        renderPanel();
+      });
+    }
+    const tabsEl = document.getElementById('detail-season-tabs');
+    if (tabsEl) {
+      tabsEl.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-season]');
+        if (!btn) return;
+        activeSeason = btn.dataset.season;
+        renderPanel();
+      });
+    }
+  };
+
+  renderPanel();
+
+  if (isStaticMode && t.imdb_id) {
+    liveNote = 'Consultando provedores internacionais e seeds ao vivo...';
+    renderPanel();
+    fetchClientFallbacks(t, signal).then((extra) => {
+      if (signal?.aborted) return;
+      if (Array.isArray(extra) && extra.length > 0) {
+        const seen = new Set(allTorrents.map((x) => extractHashFromMagnet(x.magnet_uri)).filter(Boolean));
+        let added = 0;
+        for (const item of extra) {
+          const hash = extractHashFromMagnet(item.magnet_uri);
+          if (hash && seen.has(hash)) continue;
+          if (hash) seen.add(hash);
+          allTorrents.push(item);
+          added++;
+        }
+        liveNote = added > 0 ? `+${added} releases internacionais encontrados ao vivo` : '';
+      } else {
+        liveNote = '';
+      }
+      renderPanel();
+      enrichTorrentsWithLiveStats(allTorrents, signal, () => {
+        if (!liveNote) liveNote = 'Contagem de seeds atualizada ao vivo';
+        renderPanel();
+      });
     });
+  } else if (allTorrents.length > 0) {
+    enrichTorrentsWithLiveStats(allTorrents, signal, renderPanel);
   }
 }
 

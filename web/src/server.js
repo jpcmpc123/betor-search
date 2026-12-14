@@ -20,6 +20,7 @@ import {
 } from './lib/catalog-utils.mjs';
 import { createCatalogService } from './lib/catalog-service.mjs';
 import { DEFAULT_TORRENT_INDEXER_URL, createTorrentIndexerClient } from './lib/torrent-indexer.mjs';
+import { createExtraProvidersClient } from './lib/providers/international.mjs';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
@@ -729,6 +730,9 @@ export function createAppServer(options = {}) {
     options.torrentIndexer !== undefined ||
     options.torrentIndexerUrl !== undefined ||
     options.torrentIndexerEnabled !== undefined;
+  const hasExplicitExtraProvidersOption =
+    options.extraProviders !== undefined ||
+    options.extraProvidersEnabled !== undefined;
   const hasInitialFixture = Array.isArray(options.initialItems);
   const torrentIndexer =
     options.torrentIndexer ||
@@ -737,10 +741,24 @@ export function createAppServer(options = {}) {
       enabled: hasInitialFixture && !hasExplicitTorrentIndexerOption ? false : options.torrentIndexerEnabled,
       timeoutMs: options.torrentIndexerTimeoutMs,
     });
+  const extraProviders =
+    options.extraProviders ||
+    createExtraProvidersClient({
+      enabled: hasInitialFixture && !hasExplicitExtraProvidersOption ? false : options.extraProvidersEnabled,
+      nyaaEnabled: options.nyaaEnabled,
+      eztvEnabled: options.eztvEnabled,
+      ytsEnabled: options.ytsEnabled,
+      apibayEnabled: options.apibayEnabled,
+      dfindexerUrl: options.dfindexerUrl,
+      dfindexerScrapers: options.dfindexerScrapers,
+      dfindexerUseFlareSolverr: options.dfindexerUseFlareSolverr,
+      timeoutMs: options.extraProvidersTimeoutMs,
+    });
   const catalogService = !betorApiUrl
     ? createCatalogService({
         tmdb,
         torrentIndexer,
+        extraProviders,
         downloadItemsUrl: options.downloadItemsUrl,
         updateIntervalMinutes: options.updateIntervalMinutes,
         fallbackSamplePath: options.fallbackSamplePath,
@@ -774,6 +792,24 @@ export function createAppServer(options = {}) {
       const type = parsedUrl.searchParams.get('type') || '';
       const items = await tmdb.search(q, type);
       await sendJSON(req, res, 200, { query: q, enabled: tmdb.enabled(), items }, method, 'public, max-age=60');
+      return;
+    }
+
+    if (pathname === '/api/providers/status') {
+      await sendJSON(
+        req,
+        res,
+        200,
+        {
+          torrent_indexer: {
+            enabled: torrentIndexer.enabled(),
+            base_url: torrentIndexer.baseUrl(),
+          },
+          extra_providers: extraProviders.status(),
+        },
+        method,
+        'no-store'
+      );
       return;
     }
 
@@ -1009,6 +1045,7 @@ export function createAppServer(options = {}) {
     server,
     tmdb,
     torrentIndexer,
+    extraProviders,
     betorApiUrl,
     catalogService,
   };
