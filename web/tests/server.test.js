@@ -34,7 +34,7 @@ test('Node.js web server serves HTML, static assets, TMDB routes, and enriches c
           overview: 'Sinopse em português.',
           poster_path: '/p100.jpg',
           backdrop_path: '/b100.jpg',
-          release_date: '2026-05-01',
+          release_date: '2024-05-01',
           vote_average: 8.3,
           genres: [{ id: 18, name: 'Drama' }],
         })
@@ -52,7 +52,7 @@ test('Node.js web server serves HTML, static assets, TMDB routes, and enriches c
               media_type: 'movie',
               title: 'Filme Cem',
               original_title: 'Movie Hundred',
-              release_date: '2026-05-01',
+              release_date: '2024-05-01',
               poster_path: '/p100.jpg',
               vote_average: 8.3,
             },

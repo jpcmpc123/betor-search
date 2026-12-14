@@ -25,10 +25,10 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
 
@@ -37,7 +37,7 @@ jobs:
         uses: actions/configure-pages@v5
 
       - name: Restore TMDB metadata cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: web/.cache
           key: tmdb-cache-v2-${{ github.run_id }}
@@ -58,7 +58,7 @@ jobs:
         run: node src/build-pages.mjs --out dist-pages --cache .cache/tmdb-cache.json --base-path "${{ steps.pages.outputs.base_path }}"
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v4
         with:
           path: web/dist-pages
 

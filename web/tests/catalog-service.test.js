@@ -212,7 +212,7 @@ test('unified TMDB + BeTor engine searches and opens TMDB-only titles like Irmã
           seasons: [{ season_number: 1, name: 'Temporada 1', episode_count: 26, air_date: '2014-09-22' }],
           recommendations: {
             results: [
-              { id: 253372, media_type: 'tv', name: 'O Instituto', first_air_date: '2025-07-13', vote_average: 7.5 },
+              { id: 253372, media_type: 'tv', name: 'O Instituto', first_air_date: '2024-07-13', vote_average: 7.5 },
               { id: 888888, media_type: 'tv', name: 'Série Futura', first_air_date: '2099-01-01', vote_average: 0 },
             ],
           },
@@ -247,7 +247,7 @@ test('unified TMDB + BeTor engine searches and opens TMDB-only titles like Irmã
           total_results: 1000,
           results: [
             { id: 74606, name: 'Irmão do Jorel', first_air_date: '2014-09-22', poster_path: '/jorel.jpg', vote_average: 8.9 },
-            { id: 253372, name: 'O Instituto', first_air_date: '2025-07-13', poster_path: '/inst.jpg', vote_average: 7.5 },
+            { id: 253372, name: 'O Instituto', first_air_date: '2024-07-13', poster_path: '/inst.jpg', vote_average: 7.5 },
             { id: 999998, name: 'Futura 2099', first_air_date: '2099-05-01', poster_path: '/f.jpg', vote_average: 0 },
           ],
         })
@@ -365,7 +365,7 @@ test('catalog deduplicates ghost IMDb/title groups, rescues misclassified TV rel
         JSON.stringify({
           id: 1522923,
           title: 'Segurança em Risco',
-          release_date: '2025-05-01',
+          release_date: '2024-05-01',
           poster_path: '/seguranca.jpg',
           vote_average: 6.4,
           imdb_id: 'tt30954952',
@@ -405,7 +405,7 @@ test('catalog deduplicates ghost IMDb/title groups, rescues misclassified TV rel
         JSON.stringify({
           id: 777001,
           title: 'Filme Sem Capa PT',
-          release_date: '2025-01-01',
+          release_date: '2024-01-01',
           poster_path: null,
           vote_average: 7.2,
         })
@@ -429,7 +429,7 @@ test('catalog deduplicates ghost IMDb/title groups, rescues misclassified TV rel
         JSON.stringify({
           id: 336108,
           name: 'Rauls',
-          first_air_date: '2026-01-15',
+          first_air_date: '2024-01-15',
           poster_path: '/rauls.jpg',
           vote_average: 8.1,
         })
