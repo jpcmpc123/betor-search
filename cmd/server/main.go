@@ -11,10 +11,13 @@ import (
 	"syscall"
 	"time"
 
+	catalogApplication "betor-search/internal/catalog/application"
+	catalogTransport "betor-search/internal/catalog/transport"
 	"betor-search/internal/health/application"
 	"betor-search/internal/health/transport"
 	searchApplication "betor-search/internal/search/application"
 	searchTransport "betor-search/internal/search/transport"
+	tmdbApplication "betor-search/internal/tmdb/application"
 )
 
 func main() {
@@ -34,10 +37,15 @@ func main() {
 	defer stop()
 	go catalogService.StartBackgroundSync(ctx)
 
+	tmdbService := tmdbApplication.NewServiceFromEnv()
+	log.Printf("tmdb integration initialized: enabled=%t", tmdbService.Enabled())
+	catalogViewService := catalogApplication.NewService(&catalogService, tmdbService)
+
 	healthService := application.NewServiceWithCatalog("betor-search-catalog", &catalogService)
 	mux := http.NewServeMux()
 	mux.Handle("/health", transport.NewHandler(healthService))
 	mux.Handle("/v1/search/", http.Handler(searchTransport.NewHandler(&catalogService)))
+	mux.Handle("/v1/catalog/", catalogTransport.NewHandler(catalogViewService))
 
 	port := os.Getenv("PORT")
 	if port == "" {

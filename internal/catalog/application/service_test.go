@@ -1,0 +1,284 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	searchApplication "betor-search/internal/search/application"
+	tmdbApplication "betor-search/internal/tmdb/application"
+)
+
+type stubCatalogSource struct {
+	items  []searchApplication.Item
+	status string
+	meta   searchApplication.CatalogMetadata
+}
+
+func (s *stubCatalogSource) Items() []searchApplication.Item {
+	return s.items
+}
+
+func (s *stubCatalogSource) Status() string {
+	return s.status
+}
+
+func (s *stubCatalogSource) CatalogMetadata() searchApplication.CatalogMetadata {
+	return s.meta
+}
+
+type stubTMDBClient struct {
+	enabled    bool
+	details    map[string]tmdbApplication.MediaSummary
+	searchHits []tmdbApplication.SearchHit
+	batchCalls int
+}
+
+func (c *stubTMDBClient) Enabled() bool {
+	return c.enabled
+}
+
+func (c *stubTMDBClient) GetDetails(_ context.Context, mediaType, tmdbID string) (tmdbApplication.MediaSummary, error) {
+	key := mediaType + ":" + tmdbID
+	if item, ok := c.details[key]; ok {
+		return item, nil
+	}
+	return tmdbApplication.MediaSummary{}, tmdbApplication.ErrNotFound
+}
+
+func (c *stubTMDBClient) GetBatchDetails(_ context.Context, refs []tmdbApplication.MediaRef) map[string]tmdbApplication.MediaSummary {
+	c.batchCalls++
+	out := make(map[string]tmdbApplication.MediaSummary)
+	for _, ref := range refs {
+		key := ref.MediaType + ":" + ref.TMDBID
+		if item, ok := c.details[key]; ok {
+			out[key] = item
+		}
+	}
+	return out
+}
+
+func (c *stubTMDBClient) SearchMulti(_ context.Context, _ string, _ string) ([]tmdbApplication.SearchHit, error) {
+	return c.searchHits, nil
+}
+
+func TestService_HomeGroupsByTMDBAndEnriches(t *testing.T) {
+	now := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	src := &stubCatalogSource{
+		status: "UP",
+		meta:   searchApplication.CatalogMetadata{ItemsTotal: 4, GeneratedAt: now},
+		items: []searchApplication.Item{
+			{
+				ID:           "1",
+				ItemType:     "movie",
+				TMDBID:       "100",
+				IMDBID:       "tt0100",
+				ProviderSlug: "comando-torrents",
+				MagnetURI:    "magnet:?xt=urn:btih:1&xl=2147483648",
+				MagnetDN:     "Filme.Um.2026.1080p.WEB-DL.DUAL.5.1",
+				Languages:    []string{"pt", "en"},
+				InsertedAt:   now.Add(-1 * time.Hour),
+			},
+			{
+				ID:           "2",
+				ItemType:     "movie",
+				TMDBID:       "100",
+				IMDBID:       "tt0100",
+				ProviderSlug: "rede-torrent",
+				MagnetURI:    "magnet:?xt=urn:btih:2",
+				MagnetDN:     "Filme.Um.2026.720p.Dublado",
+				Languages:    []string{"pt-BR"},
+				InsertedAt:   now.Add(-2 * time.Hour),
+			},
+			{
+				ID:           "3",
+				ItemType:     "tv",
+				TMDBID:       "253372",
+				IMDBID:       "tt999",
+				ProviderSlug: "hdrtorrents",
+				MagnetURI:    "magnet:?xt=urn:btih:3",
+				MagnetDN:     "BAIXARAPIDO.COM-.WEB-DL.1080P.MKV.-DUBLADO-.The.Institute.S02E06.1080p.WEB-DL.DUAL.5.1",
+				Seasons:      []int{2},
+				Languages:    []string{"pt-BR", "en"},
+				InsertedAt:   now,
+			},
+		},
+	}
+
+	tmdb := &stubTMDBClient{
+		enabled: true,
+		details: map[string]tmdbApplication.MediaSummary{
+			"movie:100": {
+				TMDBID:      "100",
+				MediaType:   "movie",
+				Title:       "Filme Um",
+				PosterURL:   "https://image.tmdb.org/t/p/w500/m100.jpg",
+				BackdropURL: "https://image.tmdb.org/t/p/w1280/b100.jpg",
+				Year:        "2026",
+				VoteAverage: 8.4,
+			},
+			"tv:253372": {
+				TMDBID:      "253372",
+				MediaType:   "tv",
+				Title:       "O Instituto",
+				PosterURL:   "https://image.tmdb.org/t/p/w500/tv253372.jpg",
+				BackdropURL: "https://image.tmdb.org/t/p/w1280/btv253372.jpg",
+				Year:        "2025",
+				VoteAverage: 7.6,
+			},
+		},
+	}
+
+	svc := NewService(src, tmdb)
+	home := svc.Home(context.Background())
+
+	if len(home.RecentMovies) != 1 {
+		t.Fatalf("len(RecentMovies) = %d, want 1 deduplicated title", len(home.RecentMovies))
+	}
+	if home.RecentMovies[0].TorrentCount != 2 {
+		t.Fatalf("TorrentCount = %d, want 2", home.RecentMovies[0].TorrentCount)
+	}
+	if len(home.RecentSeries) != 1 || home.RecentSeries[0].Title != "O Instituto" {
+		t.Fatalf("RecentSeries = %+v", home.RecentSeries)
+	}
+	if home.Featured == nil || home.Featured.BackdropURL == "" {
+		t.Fatalf("expected Featured item with BackdropURL, got %+v", home.Featured)
+	}
+	if len(home.RecentTorrent) != 3 {
+		t.Fatalf("len(RecentTorrent) = %d, want 3", len(home.RecentTorrent))
+	}
+	if home.RecentTorrent[0].Title != "O Instituto" {
+		t.Fatalf("first recent torrent should be newest (O Instituto), got %q", home.RecentTorrent[0].Title)
+	}
+	if home.RecentTorrent[1].SizeBytes != 2147483648 {
+		t.Fatalf("SizeBytes = %d, want 2147483648", home.RecentTorrent[1].SizeBytes)
+	}
+	if len(home.RecentTorrent[1].QualityTags) == 0 {
+		t.Fatal("expected quality tags to be extracted")
+	}
+}
+
+func TestService_HybridSearchMatchesPortugueseViaTMDBAndAccentInsensitive(t *testing.T) {
+	now := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	src := &stubCatalogSource{
+		status: "UP",
+		meta:   searchApplication.CatalogMetadata{ItemsTotal: 2, GeneratedAt: now},
+		items: []searchApplication.Item{
+			{
+				ID:           "tv1",
+				ItemType:     "tv",
+				TMDBID:       "253372",
+				ProviderSlug: "comando-torrents",
+				MagnetURI:    "magnet:?xt=urn:btih:tv1",
+				MagnetDN:     "The.Institute.S02E06.1080p.WEB-DL.DUAL.5.1",
+				Seasons:      []int{2},
+				InsertedAt:   now,
+			},
+			{
+				ID:           "mv1",
+				ItemType:     "movie",
+				TMDBID:       "618353",
+				ProviderSlug: "rede-torrent",
+				MagnetURI:    "magnet:?xt=urn:btih:mv1",
+				MagnetDN:     "Batman - Morte em Família 2020 WEB-DL 1080p DUAL 5.1",
+				InsertedAt:   now.Add(-time.Hour),
+			},
+		},
+	}
+	tmdb := &stubTMDBClient{
+		enabled: true,
+		details: map[string]tmdbApplication.MediaSummary{
+			"tv:253372": {
+				TMDBID:    "253372",
+				MediaType: "tv",
+				Title:     "O Instituto",
+				PosterURL: "https://image.tmdb.org/t/p/w500/inst.jpg",
+			},
+		},
+		searchHits: []tmdbApplication.SearchHit{
+			{TMDBID: "253372", MediaType: "tv", Title: "O Instituto"},
+			{TMDBID: "999999", MediaType: "movie", Title: "Outro Instituto"},
+		},
+	}
+
+	svc := NewService(src, tmdb)
+
+	// Search Portuguese title that only exists in English in magnet_dn
+	res := svc.Search(context.Background(), "O Instituto", "", "", "", 1, 20)
+	if res.TotalTorrents != 1 || res.Torrents[0].ID != "tv1" {
+		t.Fatalf("expected TMDB-bridged search to match tv1, got %+v", res)
+	}
+	if len(res.Titles) != 1 || res.Titles[0].Title != "O Instituto" {
+		t.Fatalf("expected Titles to contain O Instituto, got %+v", res.Titles)
+	}
+	if len(res.TMDBOnly) != 1 || res.TMDBOnly[0].TMDBID != "999999" {
+		t.Fatalf("expected TMDBOnly to hold unmatched TMDB hit, got %+v", res.TMDBOnly)
+	}
+
+	// Accent-insensitive direct search ("familia" matches "Família")
+	tmdb.searchHits = nil
+	accRes := svc.Search(context.Background(), "morte familia", "movie", "", "", 1, 20)
+	if accRes.TotalTorrents != 1 || accRes.Torrents[0].ID != "mv1" {
+		t.Fatalf("accent-insensitive search failed: %+v", accRes)
+	}
+}
+
+func TestService_TitleDetailAndIndexInvalidation(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	src := &stubCatalogSource{
+		status: "UP",
+		meta:   searchApplication.CatalogMetadata{ItemsTotal: 1, GeneratedAt: t0},
+		items: []searchApplication.Item{
+			{
+				ID:           "s1",
+				ItemType:     "tv",
+				TMDBID:       "312359",
+				ProviderSlug: "torrent-dos-filmes",
+				MagnetURI:    "magnet:?xt=urn:btih:s1",
+				MagnetDN:     "Dragon.Ball.Super.Beerus.S01E10.1080p",
+				Seasons:      []int{1},
+				Languages:    []string{"pt-BR"},
+				InsertedAt:   t0,
+			},
+		},
+	}
+
+	svc := NewService(src, &stubTMDBClient{enabled: false})
+	detail, err := svc.TitleDetail(context.Background(), "tv", "312359")
+	if err != nil {
+		t.Fatalf("TitleDetail err = %v", err)
+	}
+	if detail.Title.Title != "Dragon Ball Super Beerus" {
+		t.Fatalf("fallback Title = %q, want Dragon Ball Super Beerus", detail.Title.Title)
+	}
+	if len(detail.AvailableSeasons) != 1 || detail.AvailableSeasons[0] != 1 {
+		t.Fatalf("AvailableSeasons = %v", detail.AvailableSeasons)
+	}
+
+	if _, err := svc.TitleDetail(context.Background(), "movie", "nonexistent"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound, got %v", err)
+	}
+
+	// Simulate catalog refresh updating metadata
+	t1 := t0.Add(30 * time.Minute)
+	src.meta = searchApplication.CatalogMetadata{ItemsTotal: 2, GeneratedAt: t1}
+	src.items = append(src.items, searchApplication.Item{
+		ID:           "s2",
+		ItemType:     "tv",
+		TMDBID:       "312359",
+		ProviderSlug: "comando-torrents",
+		MagnetURI:    "magnet:?xt=urn:btih:s2",
+		MagnetDN:     "Dragon.Ball.Super.Beerus.S02E01.1080p",
+		Seasons:      []int{2},
+		InsertedAt:   t1,
+	})
+
+	updated, err := svc.TitleDetail(context.Background(), "tv", "312359")
+	if err != nil {
+		t.Fatalf("updated TitleDetail err = %v", err)
+	}
+	if len(updated.Torrents) != 2 || len(updated.AvailableSeasons) != 2 {
+		t.Fatalf("expected index invalidation to pick up 2 torrents and 2 seasons, got torrents=%d seasons=%v", len(updated.Torrents), updated.AvailableSeasons)
+	}
+}

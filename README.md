@@ -48,8 +48,35 @@ A aplicação lê as seguintes variáveis em tempo de inicialização:
 | `PORT` | Porta HTTP em que o serviço irá escutar. | `8080` |
 | `BETOR_SEARCH_DOWNLOAD_ITEMS_URL` | URL completa do dump público de itens do BeTor. Esse é o único valor de base necessário para sincronizar o catálogo. | `https://v1.betor.top/download-items/` |
 | `BETOR_SEARCH_UPDATE_INTERVAL_MINUTES` | Intervalo, em minutos, entre cada sincronização do catálogo em memória. | `30` |
+| `TMDB_READ_ACCESS_TOKEN` | Token Bearer (Read Access Token) opcional da API v3 do TMDB para enriquecer títulos, pôsteres e sinopses. | vazio (desabilitado) |
+| `TMDB_API_KEY` | Chave alternativa da API v3 do TMDB (usada caso `TMDB_READ_ACCESS_TOKEN` não esteja definido). | vazio |
+| `TMDB_LANGUAGE` | Idioma utilizado nas consultas ao TMDB. | `pt-BR` |
+| `BETOR_API_URL` | URL base da API Go consumida pelo frontend Node.js em `web/`. | `http://localhost:8080` |
 
 A sincronização do catálogo agora usa o endpoint público do BeTor.
+
+## Interface Web (Node.js + HTML + TMDB)
+
+O diretório `web/` contém uma interface web em Node.js 22 (HTML/CSS/JS sem dependências externas) com barra de pesquisa instantânea, filtros por tipo/idioma/provedor, grades de lançamentos com pôsteres do TMDB e páginas de detalhe com links magnéticos.
+
+1. Inicie a API Go (`:8080`):
+
+```bash
+TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" go run ./cmd/server
+```
+
+2. Em outro terminal, inicie o servidor HTML em Node.js (`:3000`):
+
+```bash
+cd web
+PORT=3000 BETOR_API_URL=http://localhost:8080 TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" node server.js
+```
+
+Acesse `http://localhost:3000` no navegador. Para rodar os testes do frontend Node.js:
+
+```bash
+cd web && npm test
+```
 
 ## Endpoints HTTP
 
@@ -135,12 +162,21 @@ Resposta esperada:
 }
 ```
 
+### Catálogo Enriquecido (`/v1/catalog/`)
+
+- `GET /v1/catalog/home` — Destaques, filmes e séries recentes agrupados por TMDb ID e torrents recentes.
+- `GET /v1/catalog/titles` — Listagem paginada por `item_type`, `provider`, `language`, `page`, `size`.
+- `GET /v1/catalog/torrents` — Listagem paginada de torrents com filtros (`q`, `item_type`, `provider`, `language`, `season`, `tmdb_id`, `imdb_id`).
+- `GET /v1/catalog/search` — Busca híbrida (texto + títulos em português via TMDB).
+- `GET /v1/catalog/title/{type}/{tmdbID}` — Detalhes completos do título + todos os torrents disponíveis.
+- `GET /v1/catalog/providers` — Lista de provedores e totais indexados.
 
 ## Desenvolvimento
 
 ### Pre-requisitos
 
 - Go 1.26+
+- Node.js 22+ (opcional, para executar a interface web em `web/`)
 
 ### Compilar
 
