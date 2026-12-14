@@ -359,6 +359,12 @@ export async function buildStaticSite(options = {}) {
   const recentMovies = movieGroups.slice(0, 12).map((g) => buildExpandedTitle(g, cache[g.tmdbKey]));
   const recentSeries = seriesGroups.slice(0, 12).map((g) => buildExpandedTitle(g, cache[g.tmdbKey]));
   const recentTorrents = indexed.slice(0, 20).map((e) => buildExpandedTorrent(e, cache[e.tmdbKey]));
+  const trending = [...groupOrder]
+    .sort((a, b) => (b.torrentCount !== a.torrentCount ? b.torrentCount - a.torrentCount : b.latestInsertedAt.localeCompare(a.latestInsertedAt)))
+    .slice(0, 24)
+    .map((g) => buildExpandedTitle(g, cache[g.tmdbKey]))
+    .filter((item) => item.poster_url || item.backdrop_url)
+    .slice(0, 12);
 
   const featured =
     [...recentMovies, ...recentSeries].find((item) => item.backdrop_url && item.poster_url) ||
@@ -370,6 +376,7 @@ export async function buildStaticSite(options = {}) {
 
   const homePayload = {
     featured,
+    trending,
     recent_movies: recentMovies,
     recent_series: recentSeries,
     recent_torrents: recentTorrents,
@@ -431,10 +438,10 @@ export async function buildStaticSite(options = {}) {
   await fs.mkdir(path.join(outDir, 'data'), { recursive: true });
 
   const rawIndexHtml = await fs.readFile(path.join(publicDir, 'index.html'), 'utf8');
-  const staticIndexHtml = rawIndexHtml.replace(
-    '</head>',
-    '  <meta name="betor-mode" content="static">\n</head>'
-  );
+  const betorModeMetaRegex = /<meta\s+name=["']betor-mode["']\s+content=["'][^"']*["']\s*>/i;
+  const staticIndexHtml = betorModeMetaRegex.test(rawIndexHtml)
+    ? rawIndexHtml.replace(betorModeMetaRegex, '<meta name="betor-mode" content="static">')
+    : rawIndexHtml.replace('</head>', '  <meta name="betor-mode" content="static">\n</head>');
   await fs.writeFile(path.join(outDir, 'index.html'), staticIndexHtml);
   await fs.writeFile(path.join(outDir, '404.html'), staticIndexHtml);
   await fs.writeFile(path.join(outDir, '.nojekyll'), '');
