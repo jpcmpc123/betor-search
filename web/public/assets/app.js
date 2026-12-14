@@ -357,6 +357,118 @@ async function fetchClientFallbacks(titleObj, signal) {
   return items;
 }
 
+const cinemetaSearchCache = new Map();
+const cinemetaMetaCache = new Map();
+
+function mapCinemetaSummary(meta, fallbackType = 'movie') {
+  if (!meta) return null;
+  const imdbID = String(meta.imdb_id || meta.id || '').trim();
+  if (!imdbID) return null;
+  const mediaType = meta.type === 'series' || fallbackType === 'tv' ? 'tv' : 'movie';
+  const yearMatch = String(meta.releaseInfo || meta.year || '').match(/\d{4}/);
+  const cast = Array.isArray(meta.cast)
+    ? meta.cast.slice(0, 12).map((name) => ({ name: String(name), character: '', profile_url: '' }))
+    : [];
+  const directors = Array.isArray(meta.director) ? meta.director : [];
+  const videos = Array.isArray(meta.videos) ? meta.videos : [];
+  const seasonNums = new Set(videos.map((v) => Number(v.season || 0)).filter((s) => s > 0));
+  const voteAvg = Number.parseFloat(meta.imdbRating || '0') || 0;
+
+  return {
+    tmdb_id: imdbID,
+    imdb_id: imdbID,
+    item_type: mediaType,
+    title: String(meta.name || '').trim(),
+    original_title: String(meta.name || '').trim(),
+    poster_url: meta.poster || `https://images.metahub.space/poster/small/${encodeURIComponent(imdbID)}/img`,
+    backdrop_url: meta.background || `https://images.metahub.space/background/medium/${encodeURIComponent(imdbID)}/img`,
+    year: yearMatch ? yearMatch[0] : '',
+    release_date: yearMatch ? `${yearMatch[0]}-01-01` : '',
+    vote_average: voteAvg,
+    genres: Array.isArray(meta.genres) ? meta.genres : [],
+    overview: String(meta.description || '').trim(),
+    runtime: Number.parseInt(meta.runtime || '0', 10) || 0,
+    tagline: '',
+    number_of_seasons: seasonNums.size,
+    number_of_episodes: videos.length,
+    directors,
+    cast,
+    seasons_info: Array.from(seasonNums)
+      .sort((a, b) => a - b)
+      .map((num) => ({
+        season_number: num,
+        name: `Temporada ${num}`,
+        episode_count: videos.filter((v) => Number(v.season) === num).length,
+        poster_url: '',
+        year: '',
+      })),
+    torrent_count: 0,
+    providers: [],
+    languages: [],
+    seasons: [],
+  };
+}
+
+async function searchCinemeta(query, itemType, signal) {
+  const clean = String(query || '').trim();
+  if (clean.length < 2) return [];
+  const cacheKey = `${itemType || 'all'}:${clean.toLowerCase()}`;
+  if (cinemetaSearchCache.has(cacheKey)) return cinemetaSearchCache.get(cacheKey);
+
+  const types = itemType === 'movie' ? ['movie'] : itemType === 'tv' ? ['series'] : ['movie', 'series'];
+  const batches = await Promise.all(
+    types.map(async (cType) => {
+      try {
+        const res = await fetch(
+          `https://v3-cinemeta.strem.io/catalog/${cType}/top/search=${encodeURIComponent(clean)}.json`,
+          { signal: signal || AbortSignal.timeout(4500), headers: { Accept: 'application/json' } }
+        );
+        if (!res.ok) return [];
+        const data = await res.json();
+        return Array.isArray(data?.metas)
+          ? data.metas.slice(0, 12).map((m) => mapCinemetaSummary(m, cType === 'series' ? 'tv' : 'movie')).filter(Boolean)
+          : [];
+      } catch {
+        return [];
+      }
+    })
+  );
+
+  const merged = [];
+  const seen = new Set();
+  for (const list of batches) {
+    for (const item of list) {
+      if (seen.has(item.imdb_id)) continue;
+      seen.add(item.imdb_id);
+      merged.push(item);
+    }
+  }
+  cinemetaSearchCache.set(cacheKey, merged);
+  return merged;
+}
+
+async function fetchCinemetaMeta(mediaType, imdbID, signal) {
+  const cleanImdb = String(imdbID || '').trim().toLowerCase();
+  if (!/^tt\d+$/.test(cleanImdb)) return null;
+  const cType = mediaType === 'tv' ? 'series' : 'movie';
+  const cacheKey = `${cType}:${cleanImdb}`;
+  if (cinemetaMetaCache.has(cacheKey)) return cinemetaMetaCache.get(cacheKey);
+
+  try {
+    const res = await fetch(`https://v3-cinemeta.strem.io/meta/${cType}/${encodeURIComponent(cleanImdb)}.json`, {
+      signal: signal || AbortSignal.timeout(5500),
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const mapped = mapCinemetaSummary(data?.meta, mediaType);
+    if (mapped) cinemetaMetaCache.set(cacheKey, mapped);
+    return mapped;
+  } catch {
+    return null;
+  }
+}
+
 function normalizeSearchText(input) {
   return String(input || '')
     .toLowerCase()
@@ -649,7 +761,10 @@ async function staticCatalogFetch(url, signal) {
     const exactId = classifyQueryId(q);
 
     if (size <= 6 && tokens.length > 0) {
-      const idx = await getStaticTitlesIndex(signal);
+      const [idx, cinemetaHits] = await Promise.all([
+        getStaticTitlesIndex(signal),
+        !provider && !language && q.length >= 2 ? searchCinemeta(q, itemType, signal) : Promise.resolve([]),
+      ]);
       const source = itemType === 'tv' ? idx.series : itemType === 'movie' ? idx.movies : idx.titles;
       const matchedTitles = source.filter((t) => {
         if (provider && !t.providers.includes(provider)) return false;
@@ -659,21 +774,33 @@ async function staticCatalogFetch(url, signal) {
           (exactId.tmdbID && t.tmdb_id === exactId.tmdbID);
         return idMatch || tokens.every((tok) => t._norm.includes(tok));
       });
-      const totalTorrents = matchedTitles.reduce((sum, t) => sum + (t.torrent_count || 0), 0);
+      const seenImdb = new Set(matchedTitles.map((t) => (t.imdb_id || '').toLowerCase()).filter(Boolean));
+      const mergedTitles = [...matchedTitles];
+      for (const hit of cinemetaHits) {
+        if (itemType && hit.item_type !== itemType) continue;
+        const im = (hit.imdb_id || '').toLowerCase();
+        if (im && seenImdb.has(im)) continue;
+        if (im) seenImdb.add(im);
+        mergedTitles.push(hit);
+      }
+      const totalTorrents = mergedTitles.reduce((sum, t) => sum + (t.torrent_count || 0), 0);
       return {
         query: q,
-        titles: matchedTitles.slice(0, size),
+        titles: mergedTitles.slice(0, size),
         torrents: [],
-        total_titles: matchedTitles.length,
+        total_titles: mergedTitles.length,
         total_torrents: totalTorrents,
-        total_title_pages: Math.max(1, Math.ceil(matchedTitles.length / size)),
+        total_title_pages: Math.max(1, Math.ceil(mergedTitles.length / size)),
         page: 1,
         size,
         tmdb_enabled: Boolean(idx.meta.tmdb_enabled),
       };
     }
 
-    const { titlesIdx, torrents } = await getStaticTorrentsIndex(signal);
+    const [{ titlesIdx, torrents }, cinemetaHits] = await Promise.all([
+      getStaticTorrentsIndex(signal),
+      !provider && !language && q.length >= 2 && page === 1 ? searchCinemeta(q, itemType, signal) : Promise.resolve([]),
+    ]);
     const matchedTorrentKeys = new Set();
     const matchedTorrents = torrents.filter((t) => {
       if (itemType && t.item_type !== itemType) return false;
@@ -702,6 +829,15 @@ async function staticCatalogFetch(url, signal) {
       return idMatch || tokens.every((tok) => t._norm.includes(tok));
     });
 
+    const seenImdb = new Set(matchedTitles.map((t) => (t.imdb_id || '').toLowerCase()).filter(Boolean));
+    for (const hit of cinemetaHits) {
+      if (itemType && hit.item_type !== itemType) continue;
+      const im = (hit.imdb_id || '').toLowerCase();
+      if (im && seenImdb.has(im)) continue;
+      if (im) seenImdb.add(im);
+      matchedTitles.push(hit);
+    }
+
     const titleSize = 24;
     const totalTitlePages = Math.max(1, Math.ceil(matchedTitles.length / titleSize));
     const titleStart = (page - 1) * titleSize;
@@ -720,17 +856,30 @@ async function staticCatalogFetch(url, signal) {
     };
   }
 
-  const detailMatch = pathname.match(/^\/v1\/catalog\/title\/(movie|tv)\/([0-9]+)$/);
+  const detailMatch = pathname.match(/^\/v1\/catalog\/title\/(movie|tv)\/([0-9]+|tt[0-9]+)$/i);
   if (detailMatch) {
     const { titlesIdx, torrents } = await getStaticTorrentsIndex(signal);
-    const key = `${detailMatch[1]}:${detailMatch[2]}`;
-    const titleObj = titlesIdx.byKey.get(key);
+    const reqType = detailMatch[1].toLowerCase();
+    const reqId = detailMatch[2];
+    const key = `${reqType}:${reqId}`;
+    let titleObj = titlesIdx.byKey.get(key);
+    if (!titleObj && /^tt\d+$/i.test(reqId)) {
+      const cleanImdb = reqId.toLowerCase();
+      titleObj = titlesIdx.titles.find((t) => t.item_type === reqType && (t.imdb_id || '').toLowerCase() === cleanImdb);
+      if (!titleObj) {
+        titleObj = await fetchCinemetaMeta(reqType, cleanImdb, signal);
+      }
+    }
     if (!titleObj) {
       const err = new Error('HTTP 404');
       err.status = 404;
       throw err;
     }
-    const titleTorrents = torrents.filter((t) => t._key === key);
+    const cleanImdb = (titleObj.imdb_id || '').toLowerCase();
+    const localKey = titleObj.tmdb_id && /^\d+$/.test(titleObj.tmdb_id) ? `${reqType}:${titleObj.tmdb_id}` : '';
+    const titleTorrents = torrents.filter(
+      (t) => (localKey && t._key === localKey) || (cleanImdb && (t.imdb_id || '').toLowerCase() === cleanImdb)
+    );
     const seasonsSet = new Set();
     const langSet = new Set();
     const provSet = new Set();
@@ -740,7 +889,7 @@ async function staticCatalogFetch(url, signal) {
       if (t.provider_slug) provSet.add(t.provider_slug);
     }
     const genresSet = new Set(titleObj.genres || []);
-    const sameType = detailMatch[1] === 'tv' ? titlesIdx.series : titlesIdx.movies;
+    const sameType = reqType === 'tv' ? titlesIdx.series : titlesIdx.movies;
     const recommendations = genresSet.size > 0
       ? sameType
           .filter((cand) => cand.tmdb_id !== titleObj.tmdb_id && cand.genres.some((g) => genresSet.has(g)))
@@ -1932,7 +2081,7 @@ function resolveRoute() {
   const url = new URL(window.location.href);
   let pathname = url.pathname.replace(/\/+$/, '') || '/';
   if (isStaticMode) {
-    const knownMatch = pathname.match(/(\/(?:filmes|series|torrents|buscar|titulo\/(?:movie|tv)\/[0-9]+))$/);
+    const knownMatch = pathname.match(/(\/(?:filmes|series|torrents|buscar|titulo\/(?:movie|tv)\/(?:[0-9]+|tt[0-9]+)))$/i);
     pathname = knownMatch ? knownMatch[1] : '/';
   }
   return { pathname, searchParams: url.searchParams };
@@ -1966,9 +2115,9 @@ async function renderRoute() {
       await renderSearch(searchParams, signal);
       return;
     }
-    const detailMatch = pathname.match(/^\/titulo\/(movie|tv)\/([0-9]+)$/);
+    const detailMatch = pathname.match(/^\/titulo\/(movie|tv)\/([0-9]+|tt[0-9]+)$/i);
     if (detailMatch) {
-      await renderDetail(detailMatch[1], detailMatch[2], signal);
+      await renderDetail(detailMatch[1].toLowerCase(), detailMatch[2], signal);
       return;
     }
 
