@@ -538,8 +538,9 @@ export function createAppServer(options = {}) {
       return;
     }
 
-    if (pathname.startsWith('/assets/') || pathname === '/styles.css' || pathname === '/app.js' || pathname === '/favicon.svg') {
-      const rel = pathname.startsWith('/assets/') ? pathname.slice('/assets/'.length) : pathname.slice(1);
+    const assetsMarker = pathname.indexOf('/assets/');
+    if (assetsMarker !== -1 || pathname === '/styles.css' || pathname === '/app.js' || pathname === '/favicon.svg') {
+      const rel = assetsMarker !== -1 ? pathname.slice(assetsMarker + '/assets/'.length) : pathname.slice(1);
       const safeTarget = path.resolve(publicDir, rel);
       if (!safeTarget.startsWith(publicDir + path.sep)) {
         sendJSON(res, 404, { error: 'asset not found' }, method);

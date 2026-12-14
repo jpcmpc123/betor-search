@@ -8,6 +8,7 @@
   },
   "scripts": {
     "start": "node server.js",
-    "test": "node --test server.test.js"
+    "build:pages": "node build-pages.mjs",
+    "test": "node --test server.test.js build-pages.test.js"
   }
 }

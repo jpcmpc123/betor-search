@@ -78,6 +78,20 @@ Acesse `http://localhost:3000` no navegador. Para rodar os testes do frontend No
 cd web && npm test
 ```
 
+### Deploy no GitHub Pages
+
+O workflow `.github/workflows/pages.yml` gera uma versão estática do catálogo a cada 30 minutos (e a cada push na branch `main`) executando `node web/build-pages.mjs`, enriquecendo os títulos com o TMDB e publicando em GitHub Pages:
+
+1. No repositório do GitHub, abra **Settings → Pages** e em **Source** selecione **GitHub Actions**.
+2. Em **Settings → Secrets and variables → Actions**, adicione `TMDB_READ_ACCESS_TOKEN` (ou `TMDB_API_KEY`) para habilitar pôsteres, sinopses e títulos em português.
+
+Para gerar o site estático localmente:
+
+```bash
+cd web
+TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" node build-pages.mjs --out dist-pages --cache .cache/tmdb-cache.json
+```
+
 ## Endpoints HTTP
 
 ### Health
