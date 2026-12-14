@@ -250,6 +250,9 @@ async function getStaticTorrentsIndex(signal) {
             inserted_at: r[9] || '',
             size_bytes: Number(r[10] || 0),
             quality_tags: Array.isArray(r[11]) ? r[11] : [],
+            num_seeds: Number(r[13] || 0),
+            num_peers: Number(r[14] || 0),
+            source: r[15] || '',
             _key: key,
             _norm: normalizeSearchText(`${r[5] || ''} ${titleText} ${originalTitle} ${slug} ${providerLabel} ${r[3] || ''} ${tmdbID}`),
           });
@@ -658,11 +661,18 @@ function renderTorrentRow(item, { showThumb = true } = {}) {
     Array.isArray(item.seasons) && item.seasons.length > 0
       ? item.seasons.map((s) => `T${String(s).padStart(2, '0')}`).join(', ')
       : '';
+  const seeds = Number(item.num_seeds || 0);
+  const peers = Number(item.num_peers || 0);
 
   const metaItems = [];
   if (item.provider_label) metaItems.push(esc(item.provider_label));
   if (seasonsStr) metaItems.push(esc(seasonsStr));
   if (sizeStr) metaItems.push(esc(sizeStr));
+  if (seeds > 0 || peers > 0) {
+    metaItems.push(
+      `<span class="torrent-seeds">↑ ${fmtNumber(seeds)}${peers > 0 ? ` · ↓ ${fmtNumber(peers)}` : ''}</span>`
+    );
+  }
   if (tags) metaItems.push(`<span class="torrent-quality">${esc(tags)}</span>`);
   if (timeStr) metaItems.push(esc(timeStr));
 
@@ -1358,8 +1368,8 @@ async function renderDetail(mediaType, tmdbID, signal) {
       <div class="container">
         <div class="section-header">
           <div>
-            <h2 class="section-title">Torrents no BeTor (${fmtNumber(torrents.length)})</h2>
-            <p class="section-sub">${torrents.length > 0 ? 'Selecione o release desejado para abrir ou copiar o link magnet' : 'Índice atualizado automaticamente a partir dos provedores BeTor'}</p>
+            <h2 class="section-title">Torrents disponíveis (${fmtNumber(torrents.length)})</h2>
+            <p class="section-sub">${torrents.length > 0 ? 'Selecione o release desejado (BeTor e Torrent Indexer) para abrir ou copiar o link magnet' : 'Índice atualizado automaticamente a partir dos provedores BeTor e Torrent Indexer'}</p>
           </div>
         </div>
 
@@ -1382,7 +1392,7 @@ async function renderDetail(mediaType, tmdbID, signal) {
             : `
               <div class="empty-box">
                 <h2 class="empty-title">Ainda sem torrents indexados para este título</h2>
-                <p class="empty-desc">Este título faz parte do catálogo completo TMDB, mas nenhum provedor indexado pelo BeTor publicou links magnet vinculados ao ID ${esc(t.tmdb_id)} até o momento.</p>
+                <p class="empty-desc">Este título faz parte do catálogo completo TMDB, mas nenhum provedor indexado pelo BeTor ou Torrent Indexer publicou links magnet para ele até o momento.</p>
                 <div class="empty-actions">
                   <a href="${esc(routeHref(`/torrents?q=${encodeURIComponent(t.title)}`))}" class="btn btn-ghost" data-route="/torrents?q=${encodeURIComponent(t.title)}" data-link>Buscar "${esc(t.title)}" nos releases</a>
                 </div>

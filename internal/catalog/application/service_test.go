@@ -282,3 +282,138 @@ func TestService_TitleDetailAndIndexInvalidation(t *testing.T) {
 		t.Fatalf("expected index invalidation to pick up 2 torrents and 2 seasons, got torrents=%d seasons=%v", len(updated.Torrents), updated.AvailableSeasons)
 	}
 }
+
+type stubTorrentIndexerClient struct {
+	enabled    bool
+	searchRes  []searchApplication.Item
+	titleRes   []searchApplication.Item
+	lastSearch string
+}
+
+func (c *stubTorrentIndexerClient) Enabled() bool {
+	return c.enabled
+}
+
+func (c *stubTorrentIndexerClient) Search(_ context.Context, query string, _ int) ([]searchApplication.Item, error) {
+	c.lastSearch = query
+	return append([]searchApplication.Item(nil), c.searchRes...), nil
+}
+
+func (c *stubTorrentIndexerClient) SearchForTitle(_ context.Context, _, _, _, _, _ string, _ int) ([]searchApplication.Item, error) {
+	return append([]searchApplication.Item(nil), c.titleRes...), nil
+}
+
+func TestService_TorrentIndexerMergeAndDeduplication(t *testing.T) {
+	now := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	sharedHex := "2770fe270845674966e184be60ed1be0fe494f3a"
+	sharedBase32Magnet := "magnet:?xt=urn:btih:E5YP4JYIIVTUSZXBQS7GB3I34D7ESTZ2&dn=Dune.Part.Two"
+
+	src := &stubCatalogSource{
+		status: "UP",
+		meta:   searchApplication.CatalogMetadata{ItemsTotal: 1, GeneratedAt: now},
+		items: []searchApplication.Item{
+			{
+				ID:           "betor-1",
+				ItemType:     "movie",
+				TMDBID:       "693134",
+				IMDBID:       "tt15239678",
+				ProviderSlug: "rede-torrent",
+				MagnetURI:    "magnet:?xt=urn:btih:" + sharedHex,
+				MagnetXT:     "urn:btih:" + sharedHex,
+				MagnetDN:     "Dune.Part.Two.2024.1080p.WEB-DL.DUAL",
+				Languages:    []string{"pt-BR", "en"},
+				InsertedAt:   now,
+			},
+		},
+	}
+
+	tmdb := &stubTMDBClient{
+		enabled: true,
+		details: map[string]tmdbApplication.MediaSummary{
+			"movie:693134": {
+				TMDBID:    "693134",
+				MediaType: "movie",
+				IMDBID:    "tt15239678",
+				Title:     "Duna: Parte Dois",
+				Year:      "2024",
+			},
+		},
+		searchHits: []tmdbApplication.SearchHit{
+			{TMDBID: "693134", MediaType: "movie", Title: "Duna: Parte Dois", Year: "2024"},
+		},
+	}
+
+	indexer := &stubTorrentIndexerClient{
+		enabled: true,
+		searchRes: []searchApplication.Item{
+			{
+				ID:              "ti:" + sharedHex,
+				ItemType:        "movie",
+				IMDBID:          "tt15239678",
+				ProviderSlug:    "torrent-dos-filmes",
+				MagnetURI:       sharedBase32Magnet,
+				MagnetXT:        "urn:btih:" + sharedHex,
+				TorrentName:     "Dune Part Two (2024) 1080p",
+				TorrentSize:     2963527434,
+				TorrentNumSeeds: 131,
+				TorrentNumPeers: 38,
+				Languages:       []string{"en"},
+				InsertedAt:      now.Add(-time.Hour),
+			},
+			{
+				ID:              "ti:cccccccccc111111111122222222223333333333",
+				ItemType:        "movie",
+				IMDBID:          "tt15239678",
+				ProviderSlug:    "vaca-torrent",
+				MagnetURI:       "magnet:?xt=urn:btih:cccccccccc111111111122222222223333333333",
+				MagnetXT:        "urn:btih:cccccccccc111111111122222222223333333333",
+				TorrentName:     "Dune.Part.Two.2024.2160p.DUAL",
+				TorrentSize:     6442450944,
+				TorrentNumSeeds: 44,
+				Languages:       []string{"pt-BR", "en"},
+				InsertedAt:      now.Add(10 * time.Minute),
+			},
+		},
+	}
+	indexer.titleRes = indexer.searchRes
+
+	svc := NewService(src, tmdb)
+	svc.SetTorrentIndexer(indexer)
+
+	home := svc.Home(context.Background())
+	if !home.Stats.TorrentIndexerEnabled {
+		t.Fatal("expected Home Stats.TorrentIndexerEnabled = true")
+	}
+
+	searchRes := svc.Search(context.Background(), "dune", "", "", "", 1, 24)
+	if searchRes.TotalTorrents != 2 {
+		t.Fatalf("expected 2 deduplicated torrents (1 enriched + 1 new), got %d", searchRes.TotalTorrents)
+	}
+	if len(searchRes.Titles) != 1 || searchRes.Titles[0].TorrentCount != 2 {
+		t.Fatalf("expected title TorrentCount boosted to 2, got %+v", searchRes.Titles)
+	}
+
+	detail, err := svc.TitleDetail(context.Background(), "movie", "693134")
+	if err != nil {
+		t.Fatalf("TitleDetail err = %v", err)
+	}
+	if detail.Title.TorrentCount != 2 || len(detail.Torrents) != 2 {
+		t.Fatalf("expected 2 merged torrents on detail, got %d", len(detail.Torrents))
+	}
+
+	var foundEnrichedBetor, foundVaca bool
+	for _, tr := range detail.Torrents {
+		if tr.ID == "betor-1" {
+			foundEnrichedBetor = true
+			if tr.NumSeeds != 131 || tr.SizeBytes != 2963527434 {
+				t.Fatalf("expected BeTor item to be enriched with size/seeds, got %+v", tr)
+			}
+		}
+		if tr.ProviderSlug == "vaca-torrent" && tr.Source == "torrent-indexer" {
+			foundVaca = true
+		}
+	}
+	if !foundEnrichedBetor || !foundVaca {
+		t.Fatalf("missing expected merged entries: betor=%v vaca=%v", foundEnrichedBetor, foundVaca)
+	}
+}

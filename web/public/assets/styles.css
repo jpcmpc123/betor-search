@@ -829,6 +829,12 @@ button, input, select {
   font-size: 0.74rem;
 }
 
+.torrent-seeds {
+  color: #34d399;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+}
+
 .torrent-actions {
   display: flex;
   align-items: center;

@@ -8,13 +8,20 @@ import {
   cleanFallbackTitle,
   collectItemSeasons,
   extractDNFromMagnet,
+  extractImdbId,
   extractQualityTags,
   extractYear,
   humanizeProvider,
+  inferMediaType,
   isNumericId,
   normalizeMediaType,
   resolveSizeBytes,
 } from './lib/catalog-utils.mjs';
+import {
+  DEFAULT_TORRENT_INDEXER_URL,
+  createTorrentIndexerClient,
+  dedupeAndMergeRawItems,
+} from './lib/torrent-indexer.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -24,6 +31,7 @@ const DEFAULT_TMDB_BASE = 'https://api.themoviedb.org/3';
 const TORRENT_CHUNK_SIZE = 8000;
 const TMDB_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const TMDB_NEGATIVE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_MAX_IMDB_RESOLVE = 200;
 
 async function fetchBeTorDump(source) {
   if (source && !source.startsWith('http://') && !source.startsWith('https://')) {
@@ -80,6 +88,138 @@ async function saveCache(cacheFile, cacheObj) {
   const tmpFile = `${cacheFile}.tmp`;
   await fs.writeFile(tmpFile, JSON.stringify(cacheObj));
   await fs.rename(tmpFile, cacheFile);
+}
+
+async function resolveImdbViaTMDB(imdbID, preferredType, { baseUrl, readToken, apiKey, language }) {
+  const url = new URL(`${baseUrl.replace(/\/+$/, '')}/find/${encodeURIComponent(imdbID)}`);
+  url.searchParams.set('external_source', 'imdb_id');
+  url.searchParams.set('language', language);
+  const headers = { Accept: 'application/json' };
+  if (readToken) {
+    headers.Authorization = `Bearer ${readToken}`;
+  } else if (apiKey) {
+    url.searchParams.set('api_key', apiKey);
+  }
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const resp = await fetch(url, { headers, signal: AbortSignal.timeout(10000) });
+    if (resp.status === 429) {
+      const retryAfter = Number(resp.headers.get('retry-after') || '1') || 1;
+      await new Promise((r) => setTimeout(r, Math.min(retryAfter, 5) * 1000));
+      continue;
+    }
+    if (resp.status === 404) {
+      return { notFound: true, ts: Date.now() };
+    }
+    if (resp.status >= 500 && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+      continue;
+    }
+    if (!resp.ok) {
+      return null;
+    }
+
+    const payload = await resp.json();
+    const tvHit = Array.isArray(payload.tv_results) && payload.tv_results[0]?.id ? payload.tv_results[0] : null;
+    const movieHit = Array.isArray(payload.movie_results) && payload.movie_results[0]?.id ? payload.movie_results[0] : null;
+    let chosen = null;
+    let chosenType = '';
+    if (preferredType === 'tv' && tvHit) {
+      chosen = tvHit;
+      chosenType = 'tv';
+    } else if (preferredType === 'movie' && movieHit) {
+      chosen = movieHit;
+      chosenType = 'movie';
+    } else if (movieHit) {
+      chosen = movieHit;
+      chosenType = 'movie';
+    } else if (tvHit) {
+      chosen = tvHit;
+      chosenType = 'tv';
+    }
+
+    if (!chosen) {
+      return { notFound: true, ts: Date.now() };
+    }
+    return {
+      mediaType: chosenType,
+      tmdbID: String(chosen.id),
+      ts: Date.now(),
+    };
+  }
+  return null;
+}
+
+async function resolveMissingImdbIds(items, cache, opts) {
+  const { readToken, apiKey, baseUrl, language, maxResolve = DEFAULT_MAX_IMDB_RESOLVE, concurrency = 8 } = opts;
+  if (!readToken && !apiKey) return { resolved: 0, errors: 0 };
+
+  const candidates = new Map();
+  for (const item of items) {
+    if (String(item.tmdb_id || '').trim()) continue;
+    const imdb = extractImdbId(item.imdb_id);
+    if (!imdb) continue;
+    if (!candidates.has(imdb)) {
+      candidates.set(imdb, normalizeMediaType(item.item_type) || '');
+    }
+  }
+
+  const now = Date.now();
+  const toFetch = [];
+  for (const [imdb, preferredType] of candidates.entries()) {
+    const cacheKey = `imdb:${imdb}`;
+    const entry = cache[cacheKey];
+    if (entry) {
+      const age = now - Number(entry.ts || 0);
+      if (entry.notFound && age < TMDB_NEGATIVE_MAX_AGE_MS) continue;
+      if (!entry.notFound && age < TMDB_CACHE_MAX_AGE_MS) continue;
+    }
+    toFetch.push({ imdb, preferredType, cacheKey });
+    if (maxResolve > 0 && toFetch.length >= maxResolve) break;
+  }
+
+  let idx = 0;
+  let errors = 0;
+  const workerCount = Math.min(concurrency, toFetch.length);
+  if (workerCount > 0) {
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (idx < toFetch.length) {
+          const cur = toFetch[idx++];
+          try {
+            const res = await resolveImdbViaTMDB(cur.imdb, cur.preferredType, {
+              baseUrl,
+              readToken,
+              apiKey,
+              language,
+            });
+            if (res) {
+              cache[cur.cacheKey] = res;
+            } else {
+              errors++;
+            }
+          } catch {
+            errors++;
+          }
+        }
+      })
+    );
+  }
+
+  let resolved = 0;
+  for (const item of items) {
+    if (String(item.tmdb_id || '').trim()) continue;
+    const imdb = extractImdbId(item.imdb_id);
+    if (!imdb) continue;
+    const mapped = cache[`imdb:${imdb}`];
+    if (mapped && !mapped.notFound && mapped.tmdbID) {
+      item.tmdb_id = mapped.tmdbID;
+      if (mapped.mediaType) item.item_type = mapped.mediaType;
+      resolved++;
+    }
+  }
+
+  return { resolved, errors };
 }
 
 async function fetchTMDBDetail(mediaType, tmdbID, { baseUrl, readToken, apiKey, language }) {
@@ -238,6 +378,9 @@ function buildExpandedTorrent(entry, tmdb) {
     seasons: entry.seasons,
     size_bytes: entry.sizeBytes,
     quality_tags: entry.qualityTags,
+    num_seeds: entry.numSeeds,
+    num_peers: entry.numPeers,
+    source: entry.source,
     inserted_at: entry.insertedAt,
   };
 }
@@ -253,20 +396,63 @@ export async function buildStaticSite(options = {}) {
   const baseUrl = String(options.tmdbBaseUrl ?? process.env.TMDB_BASE_URL ?? DEFAULT_TMDB_BASE).trim();
   const language = String(options.tmdbLanguage ?? process.env.TMDB_LANGUAGE ?? 'pt-BR').trim() || 'pt-BR';
   const maxTMDBFetch = Number(options.maxTMDBFetch ?? 0) || 0;
+  const maxImdbTMDBResolve =
+    options.maxImdbTMDBResolve !== undefined ? Number(options.maxImdbTMDBResolve) : DEFAULT_MAX_IMDB_RESOLVE;
   const chunkSize = Number(options.chunkSize || TORRENT_CHUNK_SIZE);
 
-  const { items: rawItems, generatedAt } = await fetchBeTorDump(source);
+  const isRemoteSource = !source || source.startsWith('http://') || source.startsWith('https://');
+  const hasExplicitTorrentIndexer =
+    options.torrentIndexer !== undefined ||
+    options.torrentIndexerUrl !== undefined ||
+    options.torrentIndexerEnabled !== undefined;
+
+  const torrentIndexer =
+    options.torrentIndexer ||
+    createTorrentIndexerClient({
+      baseUrl: options.torrentIndexerUrl ?? process.env.TORRENT_INDEXER_URL ?? DEFAULT_TORRENT_INDEXER_URL,
+      enabled: !isRemoteSource && !hasExplicitTorrentIndexer ? false : options.torrentIndexerEnabled,
+      timeoutMs: options.torrentIndexerTimeoutMs ?? 8000,
+      delayMs: options.torrentIndexerDelayMs ?? 450,
+    });
+
+  const { items: betorRawItems, generatedAt } = await fetchBeTorDump(source);
+
+  let mergeStats = { items: betorRawItems, addedCount: 0, enrichedCount: 0 };
+  if (torrentIndexer.enabled()) {
+    try {
+      const tiItems = await torrentIndexer.fetchRecentBatch({
+        limit: options.torrentIndexerLimit ?? 100,
+        delayMs: options.torrentIndexerDelayMs,
+        maxItems: options.torrentIndexerMaxItems ?? 1400,
+      });
+      if (tiItems.length > 0) {
+        mergeStats = dedupeAndMergeRawItems(betorRawItems, tiItems);
+      }
+    } catch (err) {
+      console.warn(`Warning: torrent-indexer batch fetch failed (${err?.message || err}); continuing with BeTor dump`);
+    }
+  }
+
+  const rawItems = mergeStats.items;
+  const cache = await loadCache(cacheFile);
+  const imdbStats = await resolveMissingImdbIds(rawItems, cache, {
+    readToken,
+    apiKey,
+    baseUrl,
+    language,
+    maxResolve: maxImdbTMDBResolve,
+  });
 
   const providerCounts = new Map();
   let totalMovies = 0;
   let totalSeries = 0;
 
   const indexed = rawItems.map((item) => {
-    const mediaType = normalizeMediaType(item.item_type) || String(item.item_type || 'movie').toLowerCase();
+    const displayName = String(item.torrent_name || item.magnet_dn || extractDNFromMagnet(item.magnet_uri) || '').trim();
+    const mediaType = normalizeMediaType(item.item_type) || inferMediaType(item, displayName) || 'movie';
     if (mediaType === 'movie') totalMovies++;
     else if (mediaType === 'tv') totalSeries++;
 
-    const displayName = String(item.torrent_name || item.magnet_dn || extractDNFromMagnet(item.magnet_uri) || '').trim();
     const providerSlug = String(item.provider_slug || '').trim();
     if (providerSlug) {
       providerCounts.set(providerSlug, (providerCounts.get(providerSlug) || 0) + 1);
@@ -281,7 +467,7 @@ export async function buildStaticSite(options = {}) {
       mediaType,
       tmdbID,
       tmdbKey,
-      imdbID: String(item.imdb_id || '').trim(),
+      imdbID: extractImdbId(item.imdb_id) || String(item.imdb_id || '').trim(),
       displayName,
       fallbackTitle: cleanFallbackTitle(displayName) || displayName,
       providerSlug,
@@ -292,6 +478,9 @@ export async function buildStaticSite(options = {}) {
       seasons: collectItemSeasons(item, mediaType, displayName),
       sizeBytes: resolveSizeBytes(item),
       qualityTags: extractQualityTags(displayName),
+      numSeeds: Number(item.torrent_num_seeds || 0),
+      numPeers: Number(item.torrent_num_peers || 0),
+      source: String(item.source || 'betor'),
       insertedAt,
       sortTs: Date.parse(insertedAt) || 0,
     };
@@ -343,7 +532,6 @@ export async function buildStaticSite(options = {}) {
     .sort((a, b) => (b.count !== a.count ? b.count - a.count : a.label.localeCompare(b.label)));
 
   const tmdbEnabled = Boolean(readToken || apiKey);
-  const cache = await loadCache(cacheFile);
   const tmdbStats = await enrichTitlesCache(groupOrder, cache, {
     readToken,
     apiKey,
@@ -388,6 +576,8 @@ export async function buildStaticSite(options = {}) {
       total_series: totalSeries,
       unique_titles: groupOrder.length,
       tmdb_enabled: tmdbEnabled,
+      torrent_indexer_enabled: torrentIndexer.enabled(),
+      torrent_indexer_added: mergeStats.addedCount,
       catalog_generated_at: generatedAt,
       catalog_status: 'UP',
     },
@@ -469,6 +659,9 @@ export async function buildStaticSite(options = {}) {
       e.sizeBytes,
       e.qualityTags,
       e.providerURL,
+      e.numSeeds,
+      e.numPeers,
+      e.source === 'torrent-indexer' ? 'torrent-indexer' : '',
     ]);
     await fs.writeFile(path.join(outDir, 'data', `torrents-${c}.json`), JSON.stringify(slice));
   }
@@ -481,6 +674,9 @@ export async function buildStaticSite(options = {}) {
     tmdbEnabled,
     tmdbFetched: tmdbStats.fetched,
     tmdbErrors: tmdbStats.errors,
+    torrentIndexerAdded: mergeStats.addedCount,
+    torrentIndexerEnriched: mergeStats.enrichedCount,
+    imdbResolved: imdbStats.resolved,
   };
 }
 
@@ -492,6 +688,8 @@ function parseCLIArgs(argv) {
     else if (arg === '--cache' && argv[i + 1]) opts.cacheFile = argv[++i];
     else if (arg === '--source' && argv[i + 1]) opts.source = argv[++i];
     else if (arg === '--max-tmdb-fetch' && argv[i + 1]) opts.maxTMDBFetch = Number(argv[++i]);
+    else if (arg === '--no-torrent-indexer') opts.torrentIndexerEnabled = false;
+    else if (arg === '--torrent-indexer-url' && argv[i + 1]) opts.torrentIndexerUrl = argv[++i];
   }
   return opts;
 }
@@ -501,6 +699,6 @@ if (isMain) {
   const cliOpts = parseCLIArgs(process.argv.slice(2));
   const result = await buildStaticSite(cliOpts);
   console.log(
-    `Built GitHub Pages site in ${result.outDir}: ${result.totalTorrents} torrents, ${result.uniqueTitles} titles, ${result.chunkCount} chunks (tmdb_enabled=${result.tmdbEnabled}, tmdb_fetched=${result.tmdbFetched}, tmdb_errors=${result.tmdbErrors})`
+    `Built GitHub Pages site in ${result.outDir}: ${result.totalTorrents} torrents, ${result.uniqueTitles} titles, ${result.chunkCount} chunks (tmdb_enabled=${result.tmdbEnabled}, tmdb_fetched=${result.tmdbFetched}, tmdb_errors=${result.tmdbErrors}, ti_added=${result.torrentIndexerAdded}, ti_enriched=${result.torrentIndexerEnriched}, imdb_resolved=${result.imdbResolved})`
   );
 }

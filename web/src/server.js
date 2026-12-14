@@ -19,6 +19,7 @@ import {
   normalizeMediaType,
 } from './lib/catalog-utils.mjs';
 import { createCatalogService } from './lib/catalog-service.mjs';
+import { DEFAULT_TORRENT_INDEXER_URL, createTorrentIndexerClient } from './lib/torrent-indexer.mjs';
 
 const brotliCompressAsync = promisify(zlib.brotliCompress);
 const gzipAsync = promisify(zlib.gzip);
@@ -724,9 +725,22 @@ export function createAppServer(options = {}) {
     baseUrl: options.tmdbBaseUrl ?? process.env.TMDB_BASE_URL ?? 'https://api.themoviedb.org/3',
     language: options.tmdbLanguage ?? process.env.TMDB_LANGUAGE ?? 'pt-BR',
   });
+  const hasExplicitTorrentIndexerOption =
+    options.torrentIndexer !== undefined ||
+    options.torrentIndexerUrl !== undefined ||
+    options.torrentIndexerEnabled !== undefined;
+  const hasInitialFixture = Array.isArray(options.initialItems);
+  const torrentIndexer =
+    options.torrentIndexer ||
+    createTorrentIndexerClient({
+      baseUrl: options.torrentIndexerUrl ?? process.env.TORRENT_INDEXER_URL ?? DEFAULT_TORRENT_INDEXER_URL,
+      enabled: hasInitialFixture && !hasExplicitTorrentIndexerOption ? false : options.torrentIndexerEnabled,
+      timeoutMs: options.torrentIndexerTimeoutMs,
+    });
   const catalogService = !betorApiUrl
     ? createCatalogService({
         tmdb,
+        torrentIndexer,
         downloadItemsUrl: options.downloadItemsUrl,
         updateIntervalMinutes: options.updateIntervalMinutes,
         fallbackSamplePath: options.fallbackSamplePath,
@@ -749,7 +763,7 @@ export function createAppServer(options = {}) {
     const parsedUrl = new URL(req.url || '/', 'http://localhost');
     const pathname = parsedUrl.pathname;
 
-    // 1. Direct Node.js TMDB endpoints
+    // 1. Direct Node.js TMDB & Torrent Indexer endpoints
     if (pathname === '/api/tmdb/status') {
       await sendJSON(req, res, 200, { enabled: tmdb.enabled(), language: tmdb.language }, method, 'no-store');
       return;
@@ -760,6 +774,44 @@ export function createAppServer(options = {}) {
       const type = parsedUrl.searchParams.get('type') || '';
       const items = await tmdb.search(q, type);
       await sendJSON(req, res, 200, { query: q, enabled: tmdb.enabled(), items }, method, 'public, max-age=60');
+      return;
+    }
+
+    if (pathname === '/api/torrent-indexer/status') {
+      const includeStats = parsedUrl.searchParams.get('stats') === '1';
+      const stats = includeStats && torrentIndexer.enabled() ? await torrentIndexer.getStats() : null;
+      await sendJSON(
+        req,
+        res,
+        200,
+        {
+          enabled: torrentIndexer.enabled(),
+          base_url: torrentIndexer.baseUrl(),
+          ...(stats ? { stats } : {}),
+        },
+        method,
+        'no-store'
+      );
+      return;
+    }
+
+    if (pathname === '/api/torrent-indexer/search') {
+      const q = parsedUrl.searchParams.get('q') || '';
+      const limit = Math.max(1, Math.min(100, Number.parseInt(parsedUrl.searchParams.get('limit') || '25', 10) || 25));
+      const items = torrentIndexer.enabled() ? await torrentIndexer.search(q, { limit }) : [];
+      await sendJSON(
+        req,
+        res,
+        200,
+        {
+          query: q,
+          enabled: torrentIndexer.enabled(),
+          count: items.length,
+          items,
+        },
+        method,
+        'public, max-age=60'
+      );
       return;
     }
 
@@ -956,6 +1008,7 @@ export function createAppServer(options = {}) {
   return {
     server,
     tmdb,
+    torrentIndexer,
     betorApiUrl,
     catalogService,
   };
@@ -1027,7 +1080,7 @@ if (isMain) {
   app.server.listen(port, host, () => {
     const modeLabel = app.catalogService ? 'standalone-catalog' : `proxy=${app.betorApiUrl}`;
     console.log(
-      `betor-catalog-web listening on http://${host}:${port} (mode=${modeLabel}, tmdb_enabled=${app.tmdb.enabled()})`
+      `betor-catalog-web listening on http://${host}:${port} (mode=${modeLabel}, tmdb_enabled=${app.tmdb.enabled()}, torrent_indexer_enabled=${app.torrentIndexer.enabled()})`
     );
   });
 }

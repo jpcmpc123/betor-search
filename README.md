@@ -52,8 +52,11 @@ A aplicação lê as seguintes variáveis em tempo de inicialização:
 | `TMDB_API_KEY` | Chave alternativa da API v3 do TMDB (usada caso `TMDB_READ_ACCESS_TOKEN` não esteja definido). | vazio |
 | `TMDB_LANGUAGE` | Idioma utilizado nas consultas ao TMDB. | `pt-BR` |
 | `BETOR_API_URL` | URL base da API Go consumida pelo frontend Node.js em `web/`. | `http://localhost:8080` |
+| `TORRENT_INDEXER_URL` | URL da API REST do `torrent-indexer` (Meilisearch) usada para complementar buscas e torrents em tempo real. | `https://torrent-indexer.darklyn.org` |
+| `TORRENT_INDEXER_ENABLED` | Habilita ou desabilita a consulta complementar ao `torrent-indexer`. | `true` |
+| `TORRENT_INDEXER_TIMEOUT_MS` | Tempo máximo (ms) por consulta HTTP à API do `torrent-indexer`. | `7000` |
 
-A sincronização do catálogo agora usa o endpoint público do BeTor.
+A sincronização principal do catálogo continua usando o endpoint público do BeTor, enquanto as buscas, browse de torrents e páginas de detalhe combinam resultados deduplicados por `info_hash` com o `torrent-indexer`.
 
 ## Estrutura do Repositório
 
@@ -63,10 +66,11 @@ A sincronização do catálogo agora usa o endpoint público do BeTor.
 │   ├── catalog/           # Agregação de títulos e busca híbrida (/v1/catalog/)
 │   ├── health/            # Health check (/health)
 │   ├── search/            # Sincronização em memória e API Prowlarr (/v1/search/)
-│   └── tmdb/              # Cliente TMDB v3 com cache
+│   ├── tmdb/              # Cliente TMDB v3 com cache
+│   └── torrentindexer/    # Cliente HTTP limpo para a API REST do torrent-indexer
 ├── web/                   # Frontend HTML/CSS/JS + servidor Node.js + gerador GitHub Pages
 │   ├── public/            # index.html e assets/ (app.js, styles.css, favicon.svg)
-│   ├── src/               # server.js, build-pages.mjs e lib/catalog-utils.mjs
+│   ├── src/               # server.js, build-pages.mjs e lib/ (catalog-service, torrent-indexer, utils)
 │   └── tests/             # Testes automatizados (node --test)
 ├── docs/                  # OpenAPI, amostras JSON (betor/samples/) e guias Prowlarr
 ├── betor-search.yml       # Definição Cardigann/Prowlarr
