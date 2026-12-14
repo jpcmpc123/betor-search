@@ -7,8 +7,8 @@
     "node": ">=22.0.0"
   },
   "scripts": {
-    "start": "node server.js",
-    "build:pages": "node build-pages.mjs",
-    "test": "node --test server.test.js build-pages.test.js"
+    "start": "node src/server.js",
+    "build:pages": "node src/build-pages.mjs",
+    "test": "node --test tests/server.test.js tests/build-pages.test.js"
   }
 }

@@ -1,6 +1,11 @@
 .git
 .github
 .gitignore
+.agents
+_bmad
+_bmad-output
+docs
+web
 .env
 .tmp
 .uv-cache

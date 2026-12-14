@@ -1,145 +1,29 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  BACKDROP_BASE_URL,
+  POSTER_BASE_URL,
+  buildImageUrl,
+  cleanFallbackTitle,
+  collectItemSeasons,
+  extractDNFromMagnet,
+  extractQualityTags,
+  extractYear,
+  humanizeProvider,
+  isNumericId,
+  normalizeMediaType,
+  resolveSizeBytes,
+} from './lib/catalog-utils.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const DEFAULT_SOURCE_URL = 'https://v1.betor.top/download-items/';
 const DEFAULT_TMDB_BASE = 'https://api.themoviedb.org/3';
-const POSTER_BASE_URL = 'https://image.tmdb.org/t/p/w500';
-const BACKDROP_BASE_URL = 'https://image.tmdb.org/t/p/w1280';
 const TORRENT_CHUNK_SIZE = 8000;
 const TMDB_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const TMDB_NEGATIVE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
-
-function normalizeMediaType(mediaType) {
-  const clean = String(mediaType ?? '').trim().toLowerCase();
-  if (clean === 'movie' || clean === 'movies' || clean === 'filme' || clean === 'filmes') return 'movie';
-  if (clean === 'tv' || clean === 'series' || clean === 'serie' || clean === 'séries' || clean === 'série') return 'tv';
-  return '';
-}
-
-function isNumericId(id) {
-  return typeof id === 'string' && /^[0-9]+$/.test(id.trim());
-}
-
-function humanizeProvider(slug) {
-  const clean = String(slug ?? '').trim().toLowerCase();
-  const known = {
-    '': 'BeTor',
-    'comando-torrents': 'Comando Torrents',
-    hdrtorrents: 'HDR Torrents',
-    'rede-torrent': 'Rede Torrent',
-    'torrent-dos-filmes': 'Torrent Dos Filmes',
-    'sem-torrent': 'Sem Torrent',
-    bludv: 'BluDV',
-    'onde-baixa': 'Onde Baixa',
-    'starck-filmes': 'Starck Filmes',
-    lapumia: 'Lapumia',
-  };
-  if (clean in known) return known[clean];
-  return clean
-    .split(/[-_]+/)
-    .filter(Boolean)
-    .map((p) => p[0].toUpperCase() + p.slice(1))
-    .join(' ') || slug;
-}
-
-function resolveSizeBytes(item) {
-  if (Number(item?.torrent_size) > 0) return Number(item.torrent_size);
-  const magnet = String(item?.magnet_uri || '');
-  if (!magnet) return 0;
-  try {
-    const u = new URL(magnet);
-    const xl = Number(u.searchParams.get('xl') || 0);
-    return xl > 0 ? xl : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function extractDNFromMagnet(magnetURI) {
-  if (!magnetURI) return '';
-  try {
-    const u = new URL(magnetURI);
-    return (u.searchParams.get('dn') || '').trim();
-  } catch {
-    return '';
-  }
-}
-
-function collectItemSeasons(item, mediaType, displayName) {
-  const seen = new Set();
-  for (const s of item?.seasons || []) {
-    if (Number(s) > 0) seen.add(Number(s));
-  }
-  for (const ep of item?.episodes || []) {
-    if (Number(ep?.season) > 0) seen.add(Number(ep.season));
-  }
-  if (seen.size === 0 && mediaType === 'tv' && displayName) {
-    const matches = displayName.matchAll(/\bS(\d{1,2})(?:E\d{1,3}|\b)/gi);
-    for (const m of matches) {
-      const n = Number(m[1]);
-      if (n > 0) seen.add(n);
-    }
-  }
-  return Array.from(seen).sort((a, b) => a - b);
-}
-
-function extractQualityTags(name) {
-  const upper = String(name || '').toUpperCase();
-  const joined = ` ${upper.replace(/[^A-Z0-9.-]+/g, ' ')} `;
-  const tags = [];
-  const add = (t) => {
-    if (!tags.includes(t)) tags.push(t);
-  };
-
-  if (upper.includes('2160P') || joined.includes(' 4K ') || joined.includes('.4K.')) add('4K');
-  else if (upper.includes('1080P')) add('1080p');
-  else if (upper.includes('720P')) add('720p');
-
-  if (upper.includes('WEB-DL') || upper.includes('WEBDL')) add('WEB-DL');
-  else if (upper.includes('WEBRIP')) add('WEBRip');
-  else if (upper.includes('BLURAY') || upper.includes('BLU-RAY')) add('BluRay');
-  else if (upper.includes('CAMRIP') || upper.includes('HDCAM')) add('CAM');
-
-  if (joined.includes(' HDR ') || upper.includes('.HDR.') || upper.includes('HDR10')) add('HDR');
-  if (upper.includes('DUAL')) add('DUAL');
-  if (upper.includes('NACIONAL')) add('NACIONAL');
-  if (upper.includes('DUBLADO')) add('DUBLADO');
-  if (upper.includes('LEGENDADO')) add('LEGENDADO');
-  if (upper.includes('5.1')) add('5.1');
-  if (upper.includes('X265') || upper.includes('H265') || upper.includes('HEVC')) add('x265');
-
-  return tags;
-}
-
-function cleanFallbackTitle(name) {
-  let s = String(name || '').trim();
-  if (!s) return '';
-  s = s.replace(/\.(mkv|mp4|avi)$/i, '');
-  s = s.replace(/^(?:[a-z0-9-]+\.(?:com|net|org|xyz|top|cc|tv|me|site|info)[\s._-]*)+/i, '');
-  s = s.replace(/^[ .-_]+/, '');
-  s = s.replace(/^(?:(?:WEB-DL|WEBRip|BluRay|CAMRip|1080P|2160P|720P|4K|MKV|MP4|5\.1|2\.0|DUAL|DUBLADO(?:-NAO-OFICIAL)?|DUAL-AUDIO|LEGENDADO|NACIONAL|EPISODIO-\d+)[\s._-]+)+/i, '');
-  s = s.replace(/^[ .-_]+/, '');
-  const cut = s.search(/(?:\bS\d{1,2}(?:E\d{1,3}(?:-\d{1,3})?)?\b|\b(?:19|20)\d{2}\b|\b(?:2160p|1080p|720p|480p|4K|WEB-DL|WEBRip|BluRay|CAMRip|DUAL|DUBLADO|LEGENDADO|NACIONAL|x264|x265|HEVC|H264)\b)/i);
-  if (cut > 2) s = s.slice(0, cut);
-  s = s.replace(/[._]/g, ' ').replace(/^[\s\-–—]+|[\s\-–—]+$/g, '').replace(/\s+/g, ' ');
-  return s || String(name || '').trim();
-}
-
-function extractYear(dateStr) {
-  const s = String(dateStr || '').trim();
-  return s.length >= 4 ? s.slice(0, 4) : '';
-}
-
-function buildImageUrl(prefix, imagePath) {
-  const trimmed = String(imagePath || '').trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
-  return prefix + (trimmed.startsWith('/') ? trimmed : `/${trimmed}`);
-}
 
 async function fetchBeTorDump(source) {
   if (source && !source.startsWith('http://') && !source.startsWith('https://')) {
@@ -359,8 +243,9 @@ function buildExpandedTorrent(entry, tmdb) {
 }
 
 export async function buildStaticSite(options = {}) {
-  const outDir = path.resolve(options.outDir || path.join(__dirname, 'dist-pages'));
-  const publicDir = path.resolve(options.publicDir || path.join(__dirname, 'public'));
+  const outDir = path.resolve(options.outDir || path.resolve(__dirname, '../dist-pages'));
+  const publicDir = path.resolve(options.publicDir || path.resolve(__dirname, '../public'));
+  const assetsSrcDir = path.join(publicDir, 'assets');
   const cacheFile = options.cacheFile ? path.resolve(options.cacheFile) : '';
   const source = options.source ?? process.env.BETOR_SEARCH_DOWNLOAD_ITEMS_URL ?? DEFAULT_SOURCE_URL;
   const readToken = String(options.tmdbReadAccessToken ?? process.env.TMDB_READ_ACCESS_TOKEN ?? '').trim();
@@ -555,9 +440,9 @@ export async function buildStaticSite(options = {}) {
   await fs.writeFile(path.join(outDir, '.nojekyll'), '');
 
   for (const file of ['styles.css', 'app.js', 'favicon.svg']) {
-    await fs.copyFile(path.join(publicDir, file), path.join(outDir, 'assets', file));
+    await fs.copyFile(path.join(assetsSrcDir, file), path.join(outDir, 'assets', file));
   }
-  await fs.copyFile(path.join(publicDir, 'favicon.svg'), path.join(outDir, 'favicon.ico'));
+  await fs.copyFile(path.join(assetsSrcDir, 'favicon.svg'), path.join(outDir, 'favicon.ico'));
 
   await fs.writeFile(path.join(outDir, 'data', 'home.json'), JSON.stringify(homePayload));
   await fs.writeFile(path.join(outDir, 'data', 'titles.json'), JSON.stringify(titlesPayload));

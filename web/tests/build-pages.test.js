@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { buildStaticSite } from './build-pages.mjs';
+import { buildStaticSite } from '../src/build-pages.mjs';
 
 function startServer(server) {
   return new Promise((resolve) => {

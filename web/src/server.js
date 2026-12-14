@@ -2,13 +2,19 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  BACKDROP_BASE_URL,
+  POSTER_BASE_URL,
+  buildImageUrl,
+  extractYear,
+  isNumericId,
+  normalizeMediaType,
+} from './lib/catalog-utils.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DEFAULT_PUBLIC_DIR = path.join(__dirname, 'public');
+const DEFAULT_PUBLIC_DIR = path.resolve(__dirname, '../public');
 
-const POSTER_BASE_URL = 'https://image.tmdb.org/t/p/w500';
-const BACKDROP_BASE_URL = 'https://image.tmdb.org/t/p/w1280';
 const DETAILS_TTL_MS = 6 * 60 * 60 * 1000;
 const NEGATIVE_TTL_MS = 15 * 60 * 1000;
 const SEARCH_TTL_MS = 10 * 60 * 1000;
@@ -22,33 +28,6 @@ const MIME_TYPES = {
   '.png': 'image/png',
   '.ico': 'image/x-icon',
 };
-
-function normalizeMediaType(mediaType) {
-  const clean = String(mediaType ?? '').trim().toLowerCase();
-  if (clean === 'movie' || clean === 'movies' || clean === 'filme' || clean === 'filmes') {
-    return 'movie';
-  }
-  if (clean === 'tv' || clean === 'series' || clean === 'serie' || clean === 'séries' || clean === 'série') {
-    return 'tv';
-  }
-  return '';
-}
-
-function isNumericId(id) {
-  return typeof id === 'string' && /^[0-9]+$/.test(id.trim());
-}
-
-function buildImageUrl(prefix, imagePath) {
-  const trimmed = String(imagePath ?? '').trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) return trimmed;
-  return prefix + (trimmed.startsWith('/') ? trimmed : `/${trimmed}`);
-}
-
-function extractYear(dateStr) {
-  const s = String(dateStr ?? '').trim();
-  return s.length >= 4 ? s.slice(0, 4) : '';
-}
 
 function createTMDBClient({ readToken = '', apiKey = '', baseUrl = 'https://api.themoviedb.org/3', language = 'pt-BR' } = {}) {
   const cleanBase = String(baseUrl || 'https://api.themoviedb.org/3').replace(/\/+$/, '');
@@ -530,8 +509,9 @@ export function createAppServer(options = {}) {
     }
 
     // 3. Static assets & favicon
+    const assetsDir = path.join(publicDir, 'assets');
     if (pathname === '/favicon.ico') {
-      const ok = await serveFile(res, path.join(publicDir, 'favicon.svg'), method, 'public, max-age=86400');
+      const ok = await serveFile(res, path.join(assetsDir, 'favicon.svg'), method, 'public, max-age=86400');
       if (!ok) {
         sendJSON(res, 404, { error: 'favicon not found' }, method);
       }
@@ -541,8 +521,8 @@ export function createAppServer(options = {}) {
     const assetsMarker = pathname.indexOf('/assets/');
     if (assetsMarker !== -1 || pathname === '/styles.css' || pathname === '/app.js' || pathname === '/favicon.svg') {
       const rel = assetsMarker !== -1 ? pathname.slice(assetsMarker + '/assets/'.length) : pathname.slice(1);
-      const safeTarget = path.resolve(publicDir, rel);
-      if (!safeTarget.startsWith(publicDir + path.sep)) {
+      const safeTarget = path.resolve(assetsDir, rel);
+      if (!safeTarget.startsWith(assetsDir + path.sep)) {
         sendJSON(res, 404, { error: 'asset not found' }, method);
         return;
       }

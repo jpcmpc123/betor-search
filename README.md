@@ -55,6 +55,24 @@ A aplicação lê as seguintes variáveis em tempo de inicialização:
 
 A sincronização do catálogo agora usa o endpoint público do BeTor.
 
+## Estrutura do Repositório
+
+```text
+├── cmd/server/            # Entrypoint HTTP da API Go
+├── internal/
+│   ├── catalog/           # Agregação de títulos e busca híbrida (/v1/catalog/)
+│   ├── health/            # Health check (/health)
+│   ├── search/            # Sincronização em memória e API Prowlarr (/v1/search/)
+│   └── tmdb/              # Cliente TMDB v3 com cache
+├── web/                   # Frontend HTML/CSS/JS + servidor Node.js + gerador GitHub Pages
+│   ├── public/            # index.html e assets/ (app.js, styles.css, favicon.svg)
+│   ├── src/               # server.js, build-pages.mjs e lib/catalog-utils.mjs
+│   └── tests/             # Testes automatizados (node --test)
+├── docs/                  # OpenAPI, amostras JSON (betor/samples/) e guias Prowlarr
+├── betor-search.yml       # Definição Cardigann/Prowlarr
+└── .github/workflows/     # CI (Go + Web), CD (binário/Docker) e Deploy GitHub Pages
+```
+
 ## Interface Web (Node.js + HTML + TMDB)
 
 O diretório `web/` contém uma interface web em Node.js 22 (HTML/CSS/JS sem dependências externas) com barra de pesquisa instantânea, filtros por tipo/idioma/provedor, grades de lançamentos com pôsteres do TMDB e páginas de detalhe com links magnéticos.
@@ -69,7 +87,7 @@ TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" go run ./cmd/server
 
 ```bash
 cd web
-PORT=3000 BETOR_API_URL=http://localhost:8080 TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" node server.js
+PORT=3000 BETOR_API_URL=http://localhost:8080 TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" npm start
 ```
 
 Acesse `http://localhost:3000` no navegador. Para rodar os testes do frontend Node.js:
@@ -80,7 +98,7 @@ cd web && npm test
 
 ### Deploy no GitHub Pages
 
-O workflow `.github/workflows/pages.yml` gera uma versão estática do catálogo a cada 30 minutos (e a cada push na branch `main`) executando `node web/build-pages.mjs`, enriquecendo os títulos com o TMDB e publicando em GitHub Pages:
+O workflow `.github/workflows/pages.yml` gera uma versão estática do catálogo a cada 30 minutos (e a cada push na branch `main`) executando `node web/src/build-pages.mjs`, enriquecendo os títulos com o TMDB e publicando em GitHub Pages:
 
 1. No repositório do GitHub, abra **Settings → Pages** e em **Source** selecione **GitHub Actions**.
 2. Em **Settings → Secrets and variables → Actions**, adicione `TMDB_READ_ACCESS_TOKEN` (ou `TMDB_API_KEY`) para habilitar pôsteres, sinopses e títulos em português.
@@ -89,7 +107,7 @@ Para gerar o site estático localmente:
 
 ```bash
 cd web
-TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" node build-pages.mjs --out dist-pages --cache .cache/tmdb-cache.json
+TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" node src/build-pages.mjs --out dist-pages --cache .cache/tmdb-cache.json
 ```
 
 ## Endpoints HTTP

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createAppServer } from './server.js';
+import { createAppServer } from '../src/server.js';
 
 function startServer(server) {
   return new Promise((resolve) => {
