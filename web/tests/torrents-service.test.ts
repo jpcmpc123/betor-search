@@ -217,4 +217,69 @@ describe('PT-BR live torrent parsers & ranking', () => {
     expect(subs[1].lang).toBe('pt');
     expect(subs[1].lang_label).toBe('PT-PT');
   });
+
+  test('anime/English Dual Audio and Spanish Latino are never falsely tagged as Brazilian dubbed', () => {
+    const nyaaDual = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title: '[CRUCiBLE] DAN DA DAN Season 1 (S01) (BD Remux 1080p FLAC H.264) [Dual Audio]\n👤 97 💾 6.6 GB ⚙️ NyaaSi',
+        infoHash: '1234567890abcdef1234567890abcdef12345678',
+      },
+      'tv',
+      'tt30217403',
+      1,
+    )!;
+    expect(isBrazilianTorrent(nyaaDual)).toBe(false);
+    expect(isDubbedOrDualTorrent(nyaaDual)).toBe(false);
+    expect(nyaaDual.languages).toContain('en');
+    expect(nyaaDual.languages).toContain('ja');
+
+    const judasMultiSubs = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title:
+          '[Judas] Dan Da Dan (Season 1) [BD 1080p][Dual-Audio][Multi-Subs]\n' +
+          '👤 36 💾 567.76 MB ⚙️ NyaaSi\n' +
+          'Dubbed / Multi Subs / Dual Audio / 🇬🇧 / 🇵🇹 / 🇪🇸 / 🇫🇷',
+        infoHash: 'abcdef1234567890abcdef1234567890abcdef12',
+      },
+      'tv',
+      'tt30217403',
+      1,
+    )!;
+    expect(isBrazilianTorrent(judasMultiSubs)).toBe(true);
+    expect(isDubbedOrDualTorrent(judasMultiSubs)).toBe(false);
+    expect(judasMultiSubs.languages).toContain('pt-sub');
+    expect(judasMultiSubs.languages).not.toContain('pt-BR');
+
+    const comandoBr = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title: 'DAN DA DAN S01 2024 WEB-DL 1080p x264 DUAL 2.0\n👤 14 💾 906.33 MB ⚙️ Comando\nDubbed / Dual Audio / 🇵🇹',
+        infoHash: 'fedcba0987654321fedcba0987654321fedcba09',
+      },
+      'tv',
+      'tt30217403',
+      1,
+    )!;
+    expect(isBrazilianTorrent(comandoBr)).toBe(true);
+    expect(isDubbedOrDualTorrent(comandoBr)).toBe(true);
+    expect(comandoBr.languages).toContain('pt-BR');
+
+    const spanishLatino = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title: 'The Godfather (1972) 1080p Dual Audio Español Latino Ing\n👤 7 💾 5.6 GB ⚙️ ThePirateBay\n🇬🇧 / 🇪🇸 / 🇵🇹',
+        infoHash: '0000111122223333444455556666777788889999',
+      },
+      'movie',
+      'tt0068646',
+    )!;
+    expect(isBrazilianTorrent(spanishLatino)).toBe(false);
+    expect(isDubbedOrDualTorrent(spanishLatino)).toBe(false);
+
+    const sorted = sortTorrents([nyaaDual, judasMultiSubs, spanishLatino, comandoBr], 'best');
+    expect(sorted[0].info_hash).toBe(comandoBr.info_hash);
+    expect(sorted[1].info_hash).toBe(judasMultiSubs.info_hash);
+  });
 });

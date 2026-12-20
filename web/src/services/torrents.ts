@@ -160,36 +160,6 @@ function normalizeText(value: string): string {
     .toLowerCase();
 }
 
-export function isBrazilianTorrent(item: Pick<TorrentItem, 'languages' | 'release_name'>): boolean {
-  const langs = Array.isArray(item.languages) ? item.languages : [];
-  for (const l of langs) {
-    const low = normalizeText(String(l || ''));
-    if (
-      low === 'pt-sub' ||
-      low.includes('pt-br') ||
-      low === 'pt' ||
-      low.startsWith('pt-') ||
-      low.includes('portug') ||
-      low.includes('dual')
-    ) {
-      return true;
-    }
-  }
-  const normName = normalizeText(item.release_name || '');
-  return /\b(dual[\s._-]*audio|dublado|pt[\s._-]?br|legendado|nacional)\b/i.test(normName);
-}
-
-export function isDubbedOrDualTorrent(item: Pick<TorrentItem, 'languages' | 'release_name'>): boolean {
-  const langs = (Array.isArray(item.languages) ? item.languages : []).map((l) => normalizeText(String(l || '')));
-  const normName = normalizeText(item.release_name || '');
-  const hasDubWord = /\b(dual[\s._-]*audio|dublado|nacional|pt[\s._-]?br)\b/i.test(normName);
-  const hasLegOnly = /\blegendado\b/i.test(normName) && !/\b(dual[\s._-]*audio|dublado|nacional)\b/i.test(normName);
-  if (hasLegOnly) return false;
-  if (hasDubWord) return true;
-  if (langs.includes('pt-sub') && !langs.some((l) => l === 'pt-br' || l === 'pt' || l === 'dual')) return false;
-  return langs.some((l) => l === 'pt-br' || l === 'pt' || l.includes('portug') || l.includes('dual'));
-}
-
 const BRAZILIAN_PROVIDERS = new Set([
   'comando-torrents',
   'bludv',
@@ -205,6 +175,27 @@ const BRAZILIAN_PROVIDERS = new Set([
   'torrent-dos-filmes',
 ]);
 
+const ANIME_TRACKERS = new Set(['nyaasi', 'nekobt', 'animetosho', 'subsplease', 'tokyo-tosho']);
+
+function isBrazilianProviderItem(item: Partial<Pick<TorrentItem, 'provider_slug' | 'source'>>): boolean {
+  if (item.source === 'betor' || item.source === 'micoleao') return true;
+  return BRAZILIAN_PROVIDERS.has((item.provider_slug || '').toLowerCase());
+}
+
+export function isExplicitBrazilianText(text: string): boolean {
+  const raw = String(text || '');
+  if (/🇧🇷/u.test(raw)) return true;
+  // Accented "Dual Áudio" is distinctively Portuguese, unlike English "Dual Audio"
+  if (/\bdual[\s._-]*áudio\b/i.test(raw)) return true;
+  const norm = normalizeText(raw);
+  return /\b(dublado|nacional|pt[\s._-]?br|ptbr|portugues|portuguese|brazil|brasil)\b/i.test(norm);
+}
+
+function hasSpanishLatinoOnly(text: string): boolean {
+  if (isExplicitBrazilianText(text)) return false;
+  return /\b(espanol|spanish|latino|castellano)\b/i.test(normalizeText(text));
+}
+
 function isForeignReleaseNoise(releaseName: string): boolean {
   const s = String(releaseName || '');
   if (/[\u0400-\u04FF]/.test(s)) return true; // Cyrillic (Russian/Ukrainian)
@@ -213,14 +204,53 @@ function isForeignReleaseNoise(releaseName: string): boolean {
   );
 }
 
-function languageRankTier(item: Pick<TorrentItem, 'languages' | 'release_name' | 'provider_slug'>): number {
-  const normName = normalizeText(item.release_name || '');
-  const isBrProvider = BRAZILIAN_PROVIDERS.has((item.provider_slug || '').toLowerCase());
-  const hasExplicitPtBr = /\b(dublado|dual[\s._-]*audio|nacional|pt[\s._-]?br)\b/i.test(normName);
-  const foreignNoise = isForeignReleaseNoise(item.release_name);
-  if ((isBrProvider || hasExplicitPtBr) && isDubbedOrDualTorrent(item) && !foreignNoise) return 3;
-  if (isDubbedOrDualTorrent(item) && !foreignNoise) return 2;
-  if (isBrazilianTorrent(item) && !foreignNoise) return 1;
+export function isBrazilianTorrent(
+  item: Pick<TorrentItem, 'languages' | 'release_name'> & Partial<Pick<TorrentItem, 'provider_slug' | 'source'>>,
+): boolean {
+  if (isForeignReleaseNoise(item.release_name) || hasSpanishLatinoOnly(item.release_name)) return false;
+  const langs = Array.isArray(item.languages) ? item.languages : [];
+  for (const l of langs) {
+    const low = normalizeText(String(l || ''));
+    if (
+      low === 'pt-sub' ||
+      low === 'pt-multi' ||
+      low.includes('pt-br') ||
+      low === 'pt' ||
+      low.startsWith('pt-') ||
+      low.includes('portug')
+    ) {
+      return true;
+    }
+  }
+  if (isBrazilianProviderItem(item)) return true;
+  if (isExplicitBrazilianText(item.release_name)) return true;
+  return /\blegendado\b/i.test(normalizeText(item.release_name || ''));
+}
+
+export function isDubbedOrDualTorrent(
+  item: Pick<TorrentItem, 'languages' | 'release_name'> & Partial<Pick<TorrentItem, 'provider_slug' | 'source'>>,
+): boolean {
+  if (isForeignReleaseNoise(item.release_name) || hasSpanishLatinoOnly(item.release_name)) return false;
+  const langs = (Array.isArray(item.languages) ? item.languages : []).map((l) => normalizeText(String(l || '')));
+  const rawName = String(item.release_name || '');
+  const normName = normalizeText(rawName);
+  const hasExplicitBr = isExplicitBrazilianText(rawName);
+  const hasLegOnly = /\blegendado\b/i.test(normName) && !/\b(dublado|nacional)\b/i.test(normName) && !/\bdual[\s._-]*áudio\b/i.test(rawName);
+  if (hasLegOnly) return false;
+  if (hasExplicitBr) return true;
+  if (isBrazilianProviderItem(item)) return true;
+  if (langs.some((l) => l === 'pt-br' || l === 'pt' || l.includes('portug'))) return true;
+  return false;
+}
+
+function languageRankTier(item: Pick<TorrentItem, 'languages' | 'release_name' | 'provider_slug' | 'source'>): number {
+  if (isForeignReleaseNoise(item.release_name) || hasSpanishLatinoOnly(item.release_name)) return 0;
+  const langs = (Array.isArray(item.languages) ? item.languages : []).map((l) => normalizeText(String(l || '')));
+  const isBrProv = isBrazilianProviderItem(item);
+  if (isDubbedOrDualTorrent(item) && (isBrProv || isExplicitBrazilianText(item.release_name))) return 4;
+  if (isDubbedOrDualTorrent(item)) return 3;
+  if (langs.includes('pt-multi')) return 2;
+  if (isBrazilianTorrent(item)) return 1;
   return 0;
 }
 
@@ -256,8 +286,11 @@ export function dedupeTorrents(items: TorrentItem[]): TorrentItem[] {
 
     // Merge languages, quality tags, and seasons
     const langSet = new Set([...existing.languages, ...item.languages]);
-    // Drop 'pt-sub' if we also have dubbed PT-BR audio from another source
-    if (langSet.has('pt-BR') && langSet.has('pt-sub')) langSet.delete('pt-sub');
+    // Drop weaker tags when confirmed PT-BR audio is present from another source
+    if (langSet.has('pt-BR')) {
+      langSet.delete('pt-sub');
+      langSet.delete('pt-multi');
+    }
     existing.languages = Array.from(langSet);
     existing.quality_tags = Array.from(new Set([...existing.quality_tags, ...item.quality_tags]));
     existing.seasons = Array.from(new Set([...existing.seasons, ...item.seasons])).sort((a, b) => a - b);
@@ -444,27 +477,44 @@ export function parseTorrentioStream(
 
   const fullNorm = normalizeText(`${rawName} ${rawTitle}`);
   const isForeignNoise = isForeignReleaseNoise(rawTitle);
-  const hasPtFlag = /(?:🇧🇷|🇵🇹)/u.test(rawTitle);
+  const hasSpanishLatino = hasSpanishLatinoOnly(rawTitle);
+  const hasExplicitBrFlag = /🇧🇷/u.test(rawTitle);
+  const hasPtFlag = /🇵🇹/u.test(rawTitle);
   const hasEnFlag = /(?:🇬🇧|🇺🇸)/u.test(rawTitle);
   const hasEsFlag = /🇪🇸/u.test(rawTitle);
   const hasJaFlag = /🇯🇵/u.test(rawTitle);
-  const hasDubOrDual = /\b(dublado|dual[\s._-]*audio|dual|nacional|pt[\s._-]?br|portugues)\b/.test(fullNorm);
-  const hasLegOnly = /\blegendado\b/.test(fullNorm) && !/\b(dublado|dual|nacional)\b/.test(fullNorm);
+  const flagCount = (rawTitle.match(/[\u{1F1E6}-\u{1F1FF}]{2}/gu) || []).length;
+  const hasMultiSubs = /\bmulti[\s._-]*subs?\b/i.test(fullNorm);
+  const hasMultiAudio = /\bmulti[\s._-]*audio\b|\bmulti\b/i.test(fullNorm) && !hasMultiSubs;
+  const hasExplicitBrWords = isExplicitBrazilianText(rawTitle);
+  const hasLegOnly =
+    /\blegendado\b/i.test(fullNorm) &&
+    !/\b(dublado|nacional)\b/i.test(fullNorm) &&
+    !/\bdual[\s._-]*áudio\b/i.test(rawTitle);
   const isBrProvider = BRAZILIAN_PROVIDERS.has(providerSlug);
+  const isAnimeTracker = ANIME_TRACKERS.has(providerSlug);
 
   const languages: string[] = [];
-  if ((hasPtFlag || hasDubOrDual || hasLegOnly || isBrProvider) && !isForeignNoise) {
-    if (hasLegOnly) {
+  if (isBrProvider && !isForeignNoise) {
+    languages.push(hasLegOnly ? 'pt-sub' : 'pt-BR');
+  } else if ((hasExplicitBrWords || hasExplicitBrFlag) && !isForeignNoise && !hasSpanishLatino) {
+    languages.push(hasLegOnly ? 'pt-sub' : 'pt-BR');
+  } else if (hasLegOnly && !isForeignNoise) {
+    languages.push('pt-sub');
+  } else if (hasPtFlag && !isForeignNoise && !hasSpanishLatino) {
+    if (hasMultiSubs || (isAnimeTracker && !hasMultiAudio)) {
       languages.push('pt-sub');
+    } else if (hasMultiAudio || flagCount >= 2) {
+      languages.push('pt-multi');
     } else {
-      languages.push('pt-BR');
+      languages.push('pt-sub');
     }
   }
-  if (hasEnFlag || /\b(dual|multi)\b/.test(fullNorm)) {
+  if (hasEnFlag || /\b(dual|multi)\b/i.test(fullNorm)) {
     languages.push('en');
   }
-  if (hasEsFlag) languages.push('es');
-  if (hasJaFlag) languages.push('ja');
+  if (hasEsFlag || hasSpanishLatino) languages.push('es');
+  if (hasJaFlag || (isAnimeTracker && /\bdual\b/i.test(fullNorm))) languages.push('ja');
   if (languages.length === 0) languages.push('en');
 
   const seasonSet = new Set(extractSeasonsFromText(`${packName} ${fileName}`));
@@ -771,6 +821,17 @@ export async function fetchExternalTorrentsByImdb(
     const digits = cleanImdb.slice(2);
     const seasonNumbers = Array.from({ length: seasonCount }, (_, i) => i + 1);
 
+    const torrentioBrPromises = seasonNumbers.map(async (s) => {
+      const data = await fetchJsonWithTimeout<{ streams?: Record<string, unknown>[] }>(
+        `https://torrentio.strem.fun/providers=comando,bludv,micoleao/stream/series/${encodeURIComponent(cleanImdb)}:${s}:1.json`,
+        fetcher,
+      );
+      const rawStreams = Array.isArray(data?.streams) ? data.streams : [];
+      return rawStreams
+        .map((st) => parseTorrentioStream(st, 'tv', cleanImdb, s))
+        .filter((x): x is TorrentItem => x !== null);
+    });
+
     const torrentioPromises = seasonNumbers.map(async (s) => {
       const data = await fetchJsonWithTimeout<{ streams?: Record<string, unknown>[] }>(
         `https://torrentio.strem.fun/language=portuguese/stream/series/${encodeURIComponent(cleanImdb)}:${s}:1.json`,
@@ -780,7 +841,10 @@ export async function fetchExternalTorrentsByImdb(
       const parsed = rawStreams
         .map((st) => parseTorrentioStream(st, 'tv', cleanImdb, s))
         .filter((x): x is TorrentItem => x !== null);
-      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 15);
+      const br = parsed
+        .filter((x) => isBrazilianTorrent(x))
+        .sort((a, b) => languageRankTier(b) - languageRankTier(a) || compareByPopularityAndSize(a, b))
+        .slice(0, 15);
       const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 8);
       return [...br, ...intl];
     });
@@ -823,11 +887,22 @@ export async function fetchExternalTorrentsByImdb(
       return out;
     })();
 
-    const results = await Promise.allSettled([...torrentioPromises, eztvPromise]);
+    const results = await Promise.allSettled([...torrentioBrPromises, ...torrentioPromises, eztvPromise]);
     for (const res of results) {
       if (res.status === 'fulfilled') collected.push(...res.value);
     }
   } else {
+    const torrentioBrPromise = (async () => {
+      const data = await fetchJsonWithTimeout<{ streams?: Record<string, unknown>[] }>(
+        `https://torrentio.strem.fun/providers=comando,bludv,micoleao/stream/movie/${encodeURIComponent(cleanImdb)}.json`,
+        fetcher,
+      );
+      const rawStreams = Array.isArray(data?.streams) ? data.streams : [];
+      return rawStreams
+        .map((st) => parseTorrentioStream(st, 'movie', cleanImdb))
+        .filter((x): x is TorrentItem => x !== null);
+    })();
+
     const torrentioPromise = (async () => {
       const data = await fetchJsonWithTimeout<{ streams?: Record<string, unknown>[] }>(
         `https://torrentio.strem.fun/language=portuguese/stream/movie/${encodeURIComponent(cleanImdb)}.json`,
@@ -837,7 +912,10 @@ export async function fetchExternalTorrentsByImdb(
       const parsed = rawStreams
         .map((st) => parseTorrentioStream(st, 'movie', cleanImdb))
         .filter((x): x is TorrentItem => x !== null);
-      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 30);
+      const br = parsed
+        .filter((x) => isBrazilianTorrent(x))
+        .sort((a, b) => languageRankTier(b) - languageRankTier(a) || compareByPopularityAndSize(a, b))
+        .slice(0, 30);
       const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 15);
       return [...br, ...intl];
     })();
@@ -893,7 +971,7 @@ export async function fetchExternalTorrentsByImdb(
       return out;
     })();
 
-    const results = await Promise.allSettled([torrentioPromise, micoPromise, ytsPromise]);
+    const results = await Promise.allSettled([torrentioBrPromise, torrentioPromise, micoPromise, ytsPromise]);
     for (const res of results) {
       if (res.status === 'fulfilled') collected.push(...res.value);
     }

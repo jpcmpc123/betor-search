@@ -47,25 +47,33 @@ function normalizeText(value: string): string {
 
 function languageBadge(item: TorrentItem): { label: string; isBr: boolean; isSubOnly?: boolean } | null {
   const isBr = isBrazilianTorrent(item);
-  const nameNorm = normalizeText(item.release_name || '');
+  const isDub = isDubbedOrDualTorrent(item);
+  const rawName = String(item.release_name || '');
+  const nameNorm = normalizeText(rawName);
   const langs = item.languages.map((l) => l.toLowerCase());
   const hasPtSub = langs.includes('pt-sub');
-  const hasPtAudio = langs.some(
-    (l) => l !== 'pt-sub' && (l.includes('pt-br') || l === 'pt' || l.startsWith('pt-') || l.includes('portug')),
-  );
-  const hasDualWord = /\bdual[\s._-]*audio\b|\bdual\b/.test(nameNorm);
-  const hasDubWord = /\b(dublado|nacional)\b/.test(nameNorm);
+  const hasPtMulti = langs.includes('pt-multi');
+  const hasDualWord = /\bdual[\s._-]*(audio|áudio)\b|\bdual\b/i.test(rawName);
   const hasLegWord = /\blegendado\b/.test(nameNorm);
 
-  if (hasPtSub || (hasLegWord && !hasDubWord && !hasDualWord && !hasPtAudio)) {
+  if (hasPtSub || (hasLegWord && !isDub)) {
     return { label: 'Legendado PT-BR', isBr: true, isSubOnly: true };
   }
-  if (hasDualWord || (hasPtAudio && langs.some((l) => l.startsWith('en')))) {
-    return { label: 'Dual / Dublado', isBr: true };
-  }
-  if (hasDubWord || hasPtAudio || isBr) {
+  if (isDub) {
+    if (hasDualWord || langs.some((l) => l.startsWith('en'))) {
+      return { label: 'Dual / Dublado BR', isBr: true };
+    }
     return { label: 'Dublado PT-BR', isBr: true };
   }
+  if (hasPtMulti) {
+    return { label: 'Multi Áudio (PT)', isBr: true, isSubOnly: true };
+  }
+  if (hasDualWord) {
+    if (langs.some((l) => l.startsWith('ja'))) return { label: 'Dual (EN/JP)', isBr: false };
+    if (langs.some((l) => l.startsWith('es'))) return { label: 'Dual (EN/ES)', isBr: false };
+    return { label: 'Dual (EN/Orig.)', isBr: false };
+  }
+  if (isBr) return { label: 'PT-BR', isBr: true };
   if (langs.some((l) => l.startsWith('ja'))) return { label: 'Japonês', isBr: false };
   if (langs.some((l) => l.startsWith('es'))) return { label: 'Espanhol', isBr: false };
   if (langs.some((l) => l.startsWith('en'))) return { label: 'Inglês', isBr: false };
@@ -302,7 +310,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
                   : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
               }`}
             >
-              PT-BR / Dublado ({brCount})
+              {dubbedCount > 0 ? `PT-BR / Dublado (${brCount})` : `Legendado / Multi PT (${brCount})`}
             </button>
           )}
           {intlCount > 0 && (
