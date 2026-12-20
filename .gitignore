@@ -31,7 +31,12 @@ go.work.sum
 .tmp
 .playwright-cli/
 web/dist-pages/
+web/dist/
+web/node_modules/
+web/public/data/*.json
 web/.cache/
+web/.env
+web/.env.local
 
 # Editor/IDE
 # .idea/

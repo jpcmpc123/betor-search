@@ -1,17 +1,17 @@
 {
   "name": "betor-search-web",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
   },
   "scripts": {
-    "dev": "node web/src/server.js",
-    "start": "node web/src/server.js",
-    "build": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/ui-helpers.js && node --check web/public/assets/static-catalog.js && node --check web/public/assets/app.js",
-    "lint": "node --check web/src/server.js && node --check web/src/lib/catalog-service.mjs && node --check web/src/lib/catalog-utils.mjs && node --check web/src/build-pages.mjs && node --check web/public/assets/ui-helpers.js && node --check web/public/assets/static-catalog.js && node --check web/public/assets/app.js",
-    "test": "node --test web/tests/*.test.js",
-    "build:pages": "node web/src/build-pages.mjs"
+    "dev": "bun --cwd web run dev",
+    "start": "bun --cwd web run preview",
+    "build": "bun --cwd web run build",
+    "lint": "bun --cwd web run lint",
+    "test": "node --test web/tests/*.test.mjs",
+    "build:torrents": "node web/scripts/build-torrents-data.mjs --out web/public/data"
   }
 }

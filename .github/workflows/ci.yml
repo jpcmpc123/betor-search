@@ -38,7 +38,7 @@ jobs:
         run: go build -trimpath -ldflags "-s -w" -o betor-search ./cmd/server
 
   web-test:
-    name: Web frontend tests
+    name: Web frontend tests and build
     runs-on: ubuntu-latest
 
     steps:
@@ -50,6 +50,17 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Run web tests
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install web dependencies
         working-directory: web
-        run: npm test
+        run: bun install
+
+      - name: Run torrent unit tests
+        working-directory: web
+        run: node --test tests/*.test.mjs
+
+      - name: Typecheck and build Vite SPA
+        working-directory: web
+        run: bun run build

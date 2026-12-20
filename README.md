@@ -64,20 +64,40 @@ A sincronização do catálogo agora usa o endpoint público do BeTor.
 │   ├── health/            # Health check (/health)
 │   ├── search/            # Sincronização em memória e API Prowlarr (/v1/search/)
 │   └── tmdb/              # Cliente TMDB v3 com cache
-├── web/                   # Frontend HTML/CSS/JS + servidor Node.js + gerador GitHub Pages
-│   ├── public/            # index.html e assets/ (app.js, styles.css, favicon.svg)
-│   ├── src/               # server.js, build-pages.mjs e lib/catalog-utils.mjs
-│   └── tests/             # Testes automatizados (node --test)
+├── web/                   # Frontend MyWorldCinema (React 19 + TS + Vite 8 + Tailwind 4)
+│   ├── public/            # Assets estáticos (data/*.json gerado no deploy do Pages)
+│   ├── scripts/           # build-torrents-data.mjs (gera chunks BeTor para o Pages)
+│   ├── src/               # Páginas, componentes, services/torrents.ts, i18n, IA
+│   ├── tmdb_recommender/  # Pesos do recomendador local (Cine IA)
+│   └── tests/             # Testes automatizados (node --test tests/*.test.mjs)
 ├── docs/                  # OpenAPI, amostras JSON (betor/samples/) e guias Prowlarr
 ├── betor-search.yml       # Definição Cardigann/Prowlarr
 └── .github/workflows/     # CI (Go + Web), CD (binário/Docker) e Deploy GitHub Pages
 ```
 
-## Interface Web (Node.js + HTML + TMDB)
+## Interface Web (MyWorldCinema + Torrents BeTor)
 
-O diretório `web/` contém uma interface web em Node.js 22 (HTML/CSS/JS sem dependências externas) com barra de pesquisa instantânea, filtros por tipo/idioma/provedor, grades de lançamentos com pôsteres do TMDB e páginas de detalhe com links magnéticos.
+O diretório `web/` usa React 19, TypeScript, Vite 8 e Tailwind CSS 4 (com Bun), unindo o visual e as funções do MyWorldCinema (catálogo TMDB, diário, listas, watchlist, avaliações, Cine IA) com torrents BeTor embutidos diretamente em cada filme/série (`FilmPage`), badges nos pôsteres (`PosterCard`), filtro "Só com torrents" e feed global em `/torrents`, além de fallbacks ao vivo (EZTV, YTS e stats de seeds).
 
-1. Inicie a API Go (`:8080`):
+### Rodar localmente
+
+```bash
+cd web
+bun install
+cp ../.env.example .env.local   # preencha VITE_TMDB_ACCESS_TOKEN ou VITE_TMDB_API_KEY
+node scripts/build-torrents-data.mjs --out public/data
+bun run dev
+```
+
+### Build e testes
+
+```bash
+cd web
+node --test tests/*.test.mjs
+bun run build
+```
+
+Para GitHub Pages, o workflow `.github/workflows/pages.yml` roda a cada 30 minutos (e em push para `main`/`master`), gera `public/data/*.json` a partir de `https://v1.betor.top/download-items/`, compila com `VITE_BASE_PATH` automático e usa os secrets `VITE_TMDB_ACCESS_TOKEN` (com fallback para `TMDB_READ_ACCESS_TOKEN`) e opcionalmente `VITE_TMDB_API_KEY`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `VITE_MDBLIST_API_KEY` e `VITE_OMDB_API_KEY`.
 
 ```bash
 TMDB_READ_ACCESS_TOKEN="<seu_token_tmdb>" go run ./cmd/server

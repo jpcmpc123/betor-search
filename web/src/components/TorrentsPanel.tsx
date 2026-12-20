@@ -1,0 +1,449 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Copy, Check, Magnet, Search, Loader2, ArrowUp } from 'lucide-react';
+import {
+  enrichTorrentsWithLiveStats,
+  formatBytes,
+  getTorrentsForTitle,
+  isBrazilianTorrent,
+  sortTorrents,
+  type TorrentItem,
+  type TorrentSortMode,
+} from '../services/torrents';
+
+interface TorrentsPanelProps {
+  mediaType: 'movie' | 'tv';
+  tmdbId: string;
+  imdbId?: string | null;
+  title: string;
+  mobile?: boolean;
+}
+
+const INITIAL_LIMIT = 12;
+const STEP_LIMIT = 24;
+
+function formatRelativeDate(iso: string): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 60) return `há ${diffMin || 1}m`;
+  const diffH = Math.round(diffMin / 60);
+  if (diffH < 24) return `há ${diffH}h`;
+  const diffD = Math.round(diffH / 24);
+  if (diffD < 30) return `há ${diffD}d`;
+  return new Date(ts).toLocaleDateString('pt-BR');
+}
+
+function languageBadge(item: TorrentItem): { label: string; isBr: boolean } | null {
+  const isBr = isBrazilianTorrent(item);
+  const name = (item.release_name || '').toLowerCase();
+  const langs = item.languages.map((l) => l.toLowerCase());
+  const isDual = (isBr && langs.some((l) => l.startsWith('en'))) || name.includes('dual');
+  if (isDual) return { label: 'Dual / PT-BR', isBr: true };
+  if (isBr) return { label: 'PT-BR', isBr: true };
+  if (langs.some((l) => l.startsWith('ja'))) return { label: 'Japonês', isBr: false };
+  if (langs.some((l) => l.startsWith('es'))) return { label: 'Espanhol', isBr: false };
+  if (langs.some((l) => l.startsWith('en'))) return { label: 'Inglês', isBr: false };
+  return null;
+}
+
+export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
+  mediaType,
+  tmdbId,
+  imdbId,
+  title,
+  mobile = false,
+}) => {
+  const [items, setItems] = useState<TorrentItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [liveUpdated, setLiveUpdated] = useState(false);
+
+  const [seasonFilter, setSeasonFilter] = useState<number | 'all'>('all');
+  const [langFilter, setLangFilter] = useState<'all' | 'br' | 'intl'>('all');
+  const [qualityFilter, setQualityFilter] = useState('');
+  const [providerFilter, setProviderFilter] = useState('');
+  const [query, setQuery] = useState('');
+  const [sortMode, setSortMode] = useState<TorrentSortMode>('best');
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_LIMIT);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    setLoading(true);
+    setLiveUpdated(false);
+    setSeasonFilter('all');
+    setLangFilter('all');
+    setQualityFilter('');
+    setProviderFilter('');
+    setQuery('');
+    setVisibleLimit(INITIAL_LIMIT);
+
+    getTorrentsForTitle({
+      mediaType,
+      tmdbId,
+      imdbId: imdbId || '',
+      title,
+    })
+      .then((found) => {
+        if (!active || controller.signal.aborted) return;
+        setItems(found);
+        setLoading(false);
+
+        if (found.length > 0) {
+          void enrichTorrentsWithLiveStats(found, controller.signal, (updated) => {
+            if (!active || controller.signal.aborted) return;
+            setItems(updated);
+            setLiveUpdated(true);
+          });
+        }
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return;
+        setItems([]);
+        setLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [mediaType, tmdbId, imdbId, title]);
+
+  const { seasons, qualities, providers, brCount, intlCount } = useMemo(() => {
+    const sSet = new Set<number>();
+    const qSet = new Set<string>();
+    const pMap = new Map<string, string>();
+    let br = 0;
+    let intl = 0;
+    for (const item of items) {
+      item.seasons.forEach((s) => sSet.add(s));
+      item.quality_tags.forEach((q) => {
+        if (['4K', '1080p', '720p', '480p', 'WEB-DL', 'WEBRip', 'BluRay', 'HDR'].includes(q)) {
+          qSet.add(q);
+        }
+      });
+      if (item.provider_slug) pMap.set(item.provider_slug, item.provider_label);
+      if (isBrazilianTorrent(item)) br++;
+      else intl++;
+    }
+    return {
+      seasons: Array.from(sSet).sort((a, b) => a - b),
+      qualities: Array.from(qSet),
+      providers: Array.from(pMap.entries()).map(([slug, label]) => ({ slug, label })),
+      brCount: br,
+      intlCount: intl,
+    };
+  }, [items]);
+
+  const filtered = useMemo(() => {
+    const qLow = query.trim().toLowerCase();
+    const list = items.filter((item) => {
+      if (seasonFilter !== 'all' && !item.seasons.includes(seasonFilter)) return false;
+      if (langFilter === 'br' && !isBrazilianTorrent(item)) return false;
+      if (langFilter === 'intl' && isBrazilianTorrent(item)) return false;
+      if (qualityFilter && !item.quality_tags.includes(qualityFilter)) return false;
+      if (providerFilter && item.provider_slug !== providerFilter) return false;
+      if (qLow && !item.release_name.toLowerCase().includes(qLow) && !item.provider_label.toLowerCase().includes(qLow)) {
+        return false;
+      }
+      return true;
+    });
+    return sortTorrents(list, sortMode);
+  }, [items, seasonFilter, langFilter, qualityFilter, providerFilter, query, sortMode]);
+
+  const showing = filtered.slice(0, visibleLimit);
+  const remaining = filtered.length - showing.length;
+
+  const handleCopy = async (item: TorrentItem) => {
+    try {
+      await navigator.clipboard.writeText(item.magnet_uri);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = item.magnet_uri;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {
+        // ignore
+      }
+      ta.remove();
+    }
+    setCopiedId(item.id);
+    window.setTimeout(() => {
+      setCopiedId((cur) => (cur === item.id ? null : cur));
+    }, 1800);
+  };
+
+  if (loading) {
+    return (
+      <div className={`flex items-center gap-2.5 text-[13px] text-[#99aabb] py-6 ${mobile ? 'px-1' : ''}`}>
+        <Loader2 className="w-4 h-4 animate-spin text-[#00e054]" />
+        <span>Buscando torrents (BeTor + fontes internacionais)...</span>
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
+    return (
+      <div className="rounded-[4px] border border-[#303844] bg-[#1c2228] p-4 text-[13px] text-[#99aabb]">
+        <p className="text-white font-medium mb-1">Nenhum torrent encontrado para este título.</p>
+        <p className="text-[12px] text-[#7c8ea0]">
+          Nem o índice BeTor nem as fontes internacionais (EZTV/YTS) retornaram links magnet para este ID no momento.
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-3">
+      {/* Resumo e pílulas de idioma */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setLangFilter('all')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+              langFilter === 'all'
+                ? 'bg-[#00e054]/15 border-[#00e054]/60 text-[#00e054]'
+                : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
+            }`}
+          >
+            Todos ({items.length})
+          </button>
+          {brCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setLangFilter('br')}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                langFilter === 'br'
+                  ? 'bg-[#00e054]/15 border-[#00e054]/60 text-[#00e054]'
+                  : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
+              }`}
+            >
+              PT-BR / Dual ({brCount})
+            </button>
+          )}
+          {intlCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setLangFilter('intl')}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                langFilter === 'intl'
+                  ? 'bg-[#40bcf4]/15 border-[#40bcf4]/60 text-[#40bcf4]'
+                  : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
+              }`}
+            >
+              Inglês / Original ({intlCount})
+            </button>
+          )}
+        </div>
+
+        <span className="text-[11px] text-[#7c8ea0]">
+          {filtered.length} release{filtered.length === 1 ? '' : 's'}
+          {liveUpdated ? ' · seeds ao vivo' : ''}
+        </span>
+      </div>
+
+      {/* Abas de temporada (séries) */}
+      {seasons.length > 1 && (
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+          <button
+            type="button"
+            onClick={() => setSeasonFilter('all')}
+            className={`px-2.5 py-1 rounded-[3px] text-[11px] font-semibold uppercase tracking-wider whitespace-nowrap border transition-colors cursor-pointer ${
+              seasonFilter === 'all'
+                ? 'bg-[#00e054] border-[#00e054] text-[#14181c]'
+                : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
+            }`}
+          >
+            Todas
+          </button>
+          {seasons.map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setSeasonFilter(s)}
+              className={`px-2.5 py-1 rounded-[3px] text-[11px] font-semibold uppercase tracking-wider whitespace-nowrap border transition-colors cursor-pointer ${
+                seasonFilter === s
+                  ? 'bg-[#00e054] border-[#00e054] text-[#14181c]'
+                  : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
+              }`}
+            >
+              T{String(s).padStart(2, '0')}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Filtros compactos */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[140px]">
+          <Search className="w-3.5 h-3.5 text-[#7c8ea0] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setVisibleLimit(INITIAL_LIMIT);
+            }}
+            placeholder="Filtrar release..."
+            className="w-full h-8 pl-8 pr-2.5 rounded-[3px] bg-[#1c2228] border border-[#303844] text-[12px] text-white placeholder-[#7c8ea0] focus:outline-none focus:border-[#00e054]"
+          />
+        </div>
+
+        {qualities.length > 0 && (
+          <select
+            value={qualityFilter}
+            onChange={(e) => setQualityFilter(e.target.value)}
+            aria-label="Qualidade"
+            className="h-8 px-2 rounded-[3px] bg-[#1c2228] border border-[#303844] text-[12px] text-[#ddeeff] focus:outline-none focus:border-[#00e054]"
+          >
+            <option value="">Qualidade</option>
+            {qualities.map((q) => (
+              <option key={q} value={q}>
+                {q}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {providers.length > 1 && (
+          <select
+            value={providerFilter}
+            onChange={(e) => setProviderFilter(e.target.value)}
+            aria-label="Provedor"
+            className="h-8 px-2 rounded-[3px] bg-[#1c2228] border border-[#303844] text-[12px] text-[#ddeeff] focus:outline-none focus:border-[#00e054]"
+          >
+            <option value="">Provedor</option>
+            {providers.map((p) => (
+              <option key={p.slug} value={p.slug}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        )}
+
+        <select
+          value={sortMode}
+          onChange={(e) => setSortMode(e.target.value as TorrentSortMode)}
+          aria-label="Ordenar torrents"
+          className="h-8 px-2 rounded-[3px] bg-[#1c2228] border border-[#303844] text-[12px] text-[#ddeeff] focus:outline-none focus:border-[#00e054]"
+        >
+          <option value="best">Melhor (PT-BR + Seeds)</option>
+          <option value="seeds">Mais seeds</option>
+          <option value="recent">Mais recentes</option>
+          <option value="size_desc">Maior tamanho</option>
+        </select>
+      </div>
+
+      {/* Lista de releases */}
+      {showing.length === 0 ? (
+        <div className="rounded-[4px] border border-[#303844] bg-[#1c2228] p-4 text-[12px] text-[#99aabb]">
+          Nenhum release corresponde aos filtros atuais.
+        </div>
+      ) : (
+        <div className="space-y-2">
+          {showing.map((item) => {
+            const lang = languageBadge(item);
+            const size = formatBytes(item.size_bytes);
+            const relDate = formatRelativeDate(item.inserted_at);
+            const isCopied = copiedId === item.id;
+
+            return (
+              <div
+                key={item.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 rounded-[4px] border border-[#303844] bg-[#1c2228] hover:border-[#445566] p-3 transition-colors"
+              >
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <div className="font-mono text-[12px] leading-snug text-white break-words">
+                    {item.release_name}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#99aabb]">
+                    {lang && (
+                      <span
+                        className={`px-1.5 py-0.5 rounded-[2px] font-semibold leading-none ${
+                          lang.isBr
+                            ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/40'
+                            : 'bg-[#2c3440] text-[#99aabb] border border-[#445566]/60'
+                        }`}
+                      >
+                        {lang.label}
+                      </span>
+                    )}
+                    <span className="px-1.5 py-0.5 rounded-[2px] bg-[#2c3440] text-[#ddeeff] leading-none">
+                      {item.provider_label}
+                    </span>
+                    {item.seasons.length > 0 && (
+                      <span className="text-[#40bcf4] font-mono">
+                        {item.seasons.map((s) => `T${String(s).padStart(2, '0')}`).join(', ')}
+                      </span>
+                    )}
+                    {size && <span className="font-mono text-[#ddeeff]">{size}</span>}
+                    {item.num_seeds > 0 && (
+                      <span className="inline-flex items-center gap-0.5 font-mono text-[#00e054] font-semibold">
+                        <ArrowUp className="w-3 h-3" />
+                        {item.num_seeds}
+                      </span>
+                    )}
+                    {item.quality_tags.slice(0, 3).map((tag) => (
+                      <span key={tag} className="font-mono text-[#7c8ea0]">
+                        {tag}
+                      </span>
+                    ))}
+                    {relDate && <span className="text-[#7c8ea0]">{relDate}</span>}
+                  </div>
+                </div>
+
+                {item.magnet_uri && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <a
+                      href={item.magnet_uri}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[3px] bg-[#00e054] hover:bg-[#00c54a] text-[#14181c] text-[11px] font-bold uppercase tracking-wider transition-colors"
+                    >
+                      <Magnet className="w-3.5 h-3.5" />
+                      Magnet
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy(item)}
+                      className="inline-flex items-center gap-1 h-8 px-2.5 rounded-[3px] bg-[#2c3440] hover:bg-[#384252] border border-[#445566]/60 text-[11px] font-semibold text-[#ddeeff] transition-colors cursor-pointer"
+                    >
+                      {isCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#00e054]" />
+                          Copiado
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copiar
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {remaining > 0 && (
+        <div className="pt-1 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((cur) => cur + STEP_LIMIT)}
+            className="h-8 px-3 rounded-[3px] bg-[#2c3440] hover:bg-[#384252] border border-[#445566]/60 text-[11px] font-semibold text-[#ddeeff] transition-colors cursor-pointer"
+          >
+            Mostrar mais (+{Math.min(STEP_LIMIT, remaining)})
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
