@@ -3213,7 +3213,7 @@ const FilmTabContent: React.FC<{
   isTv: boolean;
   numberOfSeasons?: number;
   mobile?: boolean;
-}> = ({ activeTab, movie, isTv, mobile }) => {
+}> = ({ activeTab, movie, isTv, numberOfSeasons, mobile }) => {
   switch (activeTab) {
     case 'cast':
       return <CastTab movie={movie} mobile={mobile} />;
@@ -3232,6 +3232,7 @@ const FilmTabContent: React.FC<{
           tmdbId={String(movie.id)}
           imdbId={movie.external_ids?.imdb_id || ''}
           title={movie.title}
+          numberOfSeasons={numberOfSeasons}
           mobile={mobile}
         />
       );

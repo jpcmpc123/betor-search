@@ -15,6 +15,7 @@ interface TorrentsPanelProps {
   tmdbId: string;
   imdbId?: string | null;
   title: string;
+  numberOfSeasons?: number;
   mobile?: boolean;
 }
 
@@ -34,13 +35,34 @@ function formatRelativeDate(iso: string): string {
   return new Date(ts).toLocaleDateString('pt-BR');
 }
 
-function languageBadge(item: TorrentItem): { label: string; isBr: boolean } | null {
+function normalizeText(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function languageBadge(item: TorrentItem): { label: string; isBr: boolean; isSubOnly?: boolean } | null {
   const isBr = isBrazilianTorrent(item);
-  const name = (item.release_name || '').toLowerCase();
+  const nameNorm = normalizeText(item.release_name || '');
   const langs = item.languages.map((l) => l.toLowerCase());
-  const isDual = (isBr && langs.some((l) => l.startsWith('en'))) || name.includes('dual');
-  if (isDual) return { label: 'Dual / PT-BR', isBr: true };
-  if (isBr) return { label: 'PT-BR', isBr: true };
+  const hasPtSub = langs.includes('pt-sub');
+  const hasPtAudio = langs.some(
+    (l) => l !== 'pt-sub' && (l.includes('pt-br') || l === 'pt' || l.startsWith('pt-') || l.includes('portug')),
+  );
+  const hasDualWord = /\bdual[\s._-]*audio\b|\bdual\b/.test(nameNorm);
+  const hasDubWord = /\b(dublado|nacional)\b/.test(nameNorm);
+  const hasLegWord = /\blegendado\b/.test(nameNorm);
+
+  if (hasPtSub || (hasLegWord && !hasDubWord && !hasDualWord && !hasPtAudio)) {
+    return { label: 'Legendado PT-BR', isBr: true, isSubOnly: true };
+  }
+  if (hasDualWord || (hasPtAudio && langs.some((l) => l.startsWith('en')))) {
+    return { label: 'Dual / Dublado', isBr: true };
+  }
+  if (hasDubWord || hasPtAudio || isBr) {
+    return { label: 'Dublado PT-BR', isBr: true };
+  }
   if (langs.some((l) => l.startsWith('ja'))) return { label: 'Japonês', isBr: false };
   if (langs.some((l) => l.startsWith('es'))) return { label: 'Espanhol', isBr: false };
   if (langs.some((l) => l.startsWith('en'))) return { label: 'Inglês', isBr: false };
@@ -52,6 +74,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
   tmdbId,
   imdbId,
   title,
+  numberOfSeasons,
   mobile = false,
 }) => {
   const [items, setItems] = useState<TorrentItem[]>([]);
@@ -85,6 +108,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
       tmdbId,
       imdbId: imdbId || '',
       title,
+      numberOfSeasons,
     })
       .then((found) => {
         if (!active || controller.signal.aborted) return;
@@ -109,7 +133,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
       active = false;
       controller.abort();
     };
-  }, [mediaType, tmdbId, imdbId, title]);
+  }, [mediaType, tmdbId, imdbId, title, numberOfSeasons]);
 
   const { seasons, qualities, providers, brCount, intlCount } = useMemo(() => {
     const sSet = new Set<number>();
@@ -183,7 +207,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
     return (
       <div className={`flex items-center gap-2.5 text-[13px] text-[#99aabb] py-6 ${mobile ? 'px-1' : ''}`}>
         <Loader2 className="w-4 h-4 animate-spin text-[#00e054]" />
-        <span>Buscando torrents (BeTor + fontes internacionais)...</span>
+        <span>Buscando torrents (BeTor + Torrentio PT-BR + Mico-Leão + YTS/EZTV)...</span>
       </div>
     );
   }
@@ -193,7 +217,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
       <div className="rounded-[4px] border border-[#303844] bg-[#1c2228] p-4 text-[13px] text-[#99aabb]">
         <p className="text-white font-medium mb-1">Nenhum torrent encontrado para este título.</p>
         <p className="text-[12px] text-[#7c8ea0]">
-          Nem o índice BeTor nem as fontes internacionais (EZTV/YTS) retornaram links magnet para este ID no momento.
+          Nem o índice BeTor nem as fontes ao vivo (Torrentio PT-BR, Mico-Leão Dublado, EZTV/YTS) retornaram links magnet para este ID no momento.
         </p>
       </div>
     );
@@ -225,7 +249,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
                   : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
               }`}
             >
-              PT-BR / Dual ({brCount})
+              PT-BR / Dublado ({brCount})
             </button>
           )}
           {intlCount > 0 && (
@@ -367,9 +391,11 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
                     {lang && (
                       <span
                         className={`px-1.5 py-0.5 rounded-[2px] font-semibold leading-none ${
-                          lang.isBr
-                            ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/40'
-                            : 'bg-[#2c3440] text-[#99aabb] border border-[#445566]/60'
+                          lang.isSubOnly
+                            ? 'bg-[#40bcf4]/15 text-[#40bcf4] border border-[#40bcf4]/40'
+                            : lang.isBr
+                              ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/40'
+                              : 'bg-[#2c3440] text-[#99aabb] border border-[#445566]/60'
                         }`}
                       >
                         {lang.label}

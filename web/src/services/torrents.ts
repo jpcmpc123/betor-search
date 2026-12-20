@@ -24,7 +24,7 @@ export interface TorrentItem {
   quality_tags: string[];
   num_seeds: number;
   num_peers: number;
-  source: 'betor' | 'eztv' | 'yts';
+  source: 'betor' | 'torrentio' | 'micoleao' | 'eztv' | 'yts';
 }
 
 export interface TorrentCountsIndex {
@@ -61,6 +61,14 @@ const PROVIDER_LABELS: Record<string, string> = {
   lapumia: 'Lapumia',
   'vaca-torrent': 'Vaca Torrent',
   'filme-torrent': 'Filme Torrent',
+  torrentio: 'Torrentio',
+  micoleao: 'Mico-Leão Dublado',
+  thepiratebay: 'ThePirateBay',
+  '1337x': '1337x',
+  torrentgalaxy: 'TorrentGalaxy',
+  rarbg: 'RARBG',
+  magnetdl: 'MagnetDL',
+  ext: 'EXT',
   eztv: 'EZTV',
   yts: 'YTS',
 };
@@ -131,15 +139,75 @@ export function formatBytes(bytes: number): string {
   return `${val.toFixed(val >= 100 || idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
+function normalizeText(value: string): string {
+  return String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
 export function isBrazilianTorrent(item: Pick<TorrentItem, 'languages' | 'release_name'>): boolean {
   const langs = Array.isArray(item.languages) ? item.languages : [];
   for (const l of langs) {
-    const low = String(l || '').toLowerCase();
-    if (low.includes('pt-br') || low === 'pt' || low.startsWith('pt-') || low.includes('portug') || low.includes('dual')) {
+    const low = normalizeText(String(l || ''));
+    if (
+      low === 'pt-sub' ||
+      low.includes('pt-br') ||
+      low === 'pt' ||
+      low.startsWith('pt-') ||
+      low.includes('portug') ||
+      low.includes('dual')
+    ) {
       return true;
     }
   }
-  return /\b(dual[\s._-]*audio|dublado|pt[\s._-]?br|legendado|nacional)\b/i.test(item.release_name || '');
+  const normName = normalizeText(item.release_name || '');
+  return /\b(dual[\s._-]*audio|dublado|pt[\s._-]?br|legendado|nacional)\b/i.test(normName);
+}
+
+export function isDubbedOrDualTorrent(item: Pick<TorrentItem, 'languages' | 'release_name'>): boolean {
+  const langs = (Array.isArray(item.languages) ? item.languages : []).map((l) => normalizeText(String(l || '')));
+  const normName = normalizeText(item.release_name || '');
+  const hasDubWord = /\b(dual[\s._-]*audio|dublado|nacional|pt[\s._-]?br)\b/i.test(normName);
+  const hasLegOnly = /\blegendado\b/i.test(normName) && !/\b(dual[\s._-]*audio|dublado|nacional)\b/i.test(normName);
+  if (hasLegOnly) return false;
+  if (hasDubWord) return true;
+  if (langs.includes('pt-sub') && !langs.some((l) => l === 'pt-br' || l === 'pt' || l === 'dual')) return false;
+  return langs.some((l) => l === 'pt-br' || l === 'pt' || l.includes('portug') || l.includes('dual'));
+}
+
+const BRAZILIAN_PROVIDERS = new Set([
+  'comando-torrents',
+  'bludv',
+  'micoleao',
+  'rede-torrent',
+  'hdrtorrents',
+  'starck-filmes',
+  'lapumia',
+  'vaca-torrent',
+  'filme-torrent',
+  'onde-baixa',
+  'sem-torrent',
+  'torrent-dos-filmes',
+]);
+
+function isForeignReleaseNoise(releaseName: string): boolean {
+  const s = String(releaseName || '');
+  if (/[\u0400-\u04FF]/.test(s)) return true; // Cyrillic (Russian/Ukrainian)
+  return /\b(vostfr|truefrench|french|lektor\s*pl|polish|italian|ita|german|ger|hindi|tamil|telugu)\b/i.test(
+    normalizeText(s),
+  );
+}
+
+function languageRankTier(item: Pick<TorrentItem, 'languages' | 'release_name' | 'provider_slug'>): number {
+  const normName = normalizeText(item.release_name || '');
+  const isBrProvider = BRAZILIAN_PROVIDERS.has((item.provider_slug || '').toLowerCase());
+  const hasExplicitPtBr = /\b(dublado|dual[\s._-]*audio|nacional|pt[\s._-]?br)\b/i.test(normName);
+  const foreignNoise = isForeignReleaseNoise(item.release_name);
+  if ((isBrProvider || hasExplicitPtBr) && isDubbedOrDualTorrent(item) && !foreignNoise) return 3;
+  if (isDubbedOrDualTorrent(item) && !foreignNoise) return 2;
+  if (isBrazilianTorrent(item) && !foreignNoise) return 1;
+  return 0;
 }
 
 export function dedupeTorrents(items: TorrentItem[]): TorrentItem[] {
@@ -154,7 +222,13 @@ export function dedupeTorrents(items: TorrentItem[]): TorrentItem[] {
     }
     const existing = byHash.get(hash);
     if (!existing) {
-      const normalized: TorrentItem = { ...item, info_hash: hash };
+      const normalized: TorrentItem = {
+        ...item,
+        info_hash: hash,
+        languages: [...item.languages],
+        quality_tags: [...item.quality_tags],
+        seasons: [...item.seasons],
+      };
       byHash.set(hash, normalized);
       out.push(normalized);
       continue;
@@ -164,7 +238,27 @@ export function dedupeTorrents(items: TorrentItem[]): TorrentItem[] {
     if (item.num_peers > existing.num_peers) existing.num_peers = item.num_peers;
     if (!existing.imdb_id && item.imdb_id) existing.imdb_id = item.imdb_id;
     if (!existing.tmdb_id && item.tmdb_id) existing.tmdb_id = item.tmdb_id;
-    if (existing.seasons.length === 0 && item.seasons.length > 0) existing.seasons = [...item.seasons];
+    if (!existing.inserted_at && item.inserted_at) existing.inserted_at = item.inserted_at;
+
+    // Merge languages, quality tags, and seasons
+    const langSet = new Set([...existing.languages, ...item.languages]);
+    // Drop 'pt-sub' if we also have dubbed PT-BR audio from another source
+    if (langSet.has('pt-BR') && langSet.has('pt-sub')) langSet.delete('pt-sub');
+    existing.languages = Array.from(langSet);
+    existing.quality_tags = Array.from(new Set([...existing.quality_tags, ...item.quality_tags]));
+    existing.seasons = Array.from(new Set([...existing.seasons, ...item.seasons])).sort((a, b) => a - b);
+
+    // Prefer richer metadata over sparse Mico-Leão entries
+    const incomingRicher =
+      existing.source === 'micoleao' &&
+      item.source !== 'micoleao' &&
+      (item.num_seeds > 0 || item.size_bytes > 0 || item.release_name.length > existing.release_name.length);
+    if (incomingRicher) {
+      existing.release_name = item.release_name;
+      existing.provider_slug = item.provider_slug;
+      existing.provider_label = item.provider_label;
+      existing.source = item.source;
+    }
   }
 
   return out;
@@ -175,8 +269,8 @@ export function sortTorrents(items: TorrentItem[], mode: TorrentSortMode = 'best
   copy.sort((a, b) => {
     if (mode === 'seeds') {
       if (b.num_seeds !== a.num_seeds) return b.num_seeds - a.num_seeds;
-      const dBr = (isBrazilianTorrent(b) ? 1 : 0) - (isBrazilianTorrent(a) ? 1 : 0);
-      if (dBr !== 0) return dBr;
+      const dTier = languageRankTier(b) - languageRankTier(a);
+      if (dTier !== 0) return dTier;
       return (Date.parse(b.inserted_at) || 0) - (Date.parse(a.inserted_at) || 0);
     }
     if (mode === 'recent') {
@@ -188,28 +282,237 @@ export function sortTorrents(items: TorrentItem[], mode: TorrentSortMode = 'best
       if (b.size_bytes !== a.size_bytes) return b.size_bytes - a.size_bytes;
       return b.num_seeds - a.num_seeds;
     }
-    // 'best': PT-BR / Dual primeiro, depois mais seeds, depois mais recente
-    const dBr = (isBrazilianTorrent(b) ? 1 : 0) - (isBrazilianTorrent(a) ? 1 : 0);
-    if (dBr !== 0) return dBr;
+    // 'best': Dublado/Dual PT-BR > Legendado PT-BR > Internacional, depois mais seeds, depois mais recente
+    const dTier = languageRankTier(b) - languageRankTier(a);
+    if (dTier !== 0) return dTier;
     if (b.num_seeds !== a.num_seeds) return b.num_seeds - a.num_seeds;
     return (Date.parse(b.inserted_at) || 0) - (Date.parse(a.inserted_at) || 0);
   });
   return copy;
 }
 
+export function parseSizeToBytes(raw: string): number {
+  const m = String(raw || '').trim().match(/([\d.,]+)\s*(TB|GB|MB|KB|B)\b/i);
+  if (!m) return 0;
+  const num = Number.parseFloat(m[1].replace(',', '.'));
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const unit = m[2].toUpperCase();
+  const mult: Record<string, number> = {
+    B: 1,
+    KB: 1024,
+    MB: 1024 ** 2,
+    GB: 1024 ** 3,
+    TB: 1024 ** 4,
+  };
+  return Math.round(num * (mult[unit] || 1));
+}
+
+export function normalizeTrackerSlug(raw: string): string {
+  const norm = normalizeText(raw).trim();
+  if (norm.includes('comando')) return 'comando-torrents';
+  if (norm.includes('bludv')) return 'bludv';
+  if (norm.includes('mico')) return 'micoleao';
+  if (norm.includes('rede')) return 'rede-torrent';
+  if (norm.includes('hdr')) return 'hdrtorrents';
+  if (norm.includes('starck')) return 'starck-filmes';
+  if (norm.includes('lapumia')) return 'lapumia';
+  if (norm.includes('vaca')) return 'vaca-torrent';
+  if (norm.includes('piratebay') || norm === 'tpb') return 'thepiratebay';
+  if (norm.includes('1337')) return '1337x';
+  if (norm.includes('galaxy')) return 'torrentgalaxy';
+  if (norm.includes('rarbg')) return 'rarbg';
+  if (norm.includes('magnetdl')) return 'magnetdl';
+  if (norm.includes('eztv')) return 'eztv';
+  if (norm.includes('yts')) return 'yts';
+  if (norm === 'ext') return 'ext';
+  return norm.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'torrentio';
+}
+
+function extractSeasonsFromText(text: string): number[] {
+  const set = new Set<number>();
+  const sMatches = String(text || '').matchAll(/\bS(\d{1,2})(?:E\d{1,3})?\b/gi);
+  for (const m of sMatches) {
+    const n = Number.parseInt(m[1], 10);
+    if (n > 0 && n < 100) set.add(n);
+  }
+  const ptMatches = normalizeText(text).matchAll(/\b(\d{1,2})\s*(?:a|o|ª|°)?\s*(?:temporada|season)\b/gi);
+  for (const m of ptMatches) {
+    const n = Number.parseInt(m[1], 10);
+    if (n > 0 && n < 100) set.add(n);
+  }
+  const enMatches = normalizeText(text).matchAll(/\bseason\s*(\d{1,2})\b/gi);
+  for (const m of enMatches) {
+    const n = Number.parseInt(m[1], 10);
+    if (n > 0 && n < 100) set.add(n);
+  }
+  return Array.from(set).sort((a, b) => a - b);
+}
+
 function extractQualityTagsFromName(name: string): string[] {
   const tags: string[] = [];
-  const upper = String(name || '').toUpperCase();
+  const upper = normalizeText(name).toUpperCase();
   if (upper.includes('2160P') || /\b4K\b/.test(upper)) tags.push('4K');
   else if (upper.includes('1080P')) tags.push('1080p');
   else if (upper.includes('720P')) tags.push('720p');
+  if (/\b(HDR|DV|DOLBY\s*VISION)\b/.test(upper)) tags.push('HDR');
   if (upper.includes('WEB-DL') || upper.includes('WEBDL')) tags.push('WEB-DL');
   else if (upper.includes('WEBRIP')) tags.push('WEBRip');
-  else if (upper.includes('BLURAY') || upper.includes('BLU-RAY')) tags.push('BluRay');
+  else if (upper.includes('BLURAY') || upper.includes('BLU-RAY') || upper.includes('BDRIP')) tags.push('BluRay');
   if (upper.includes('DUAL')) tags.push('DUAL');
   if (upper.includes('DUBLADO')) tags.push('DUBLADO');
   if (upper.includes('X265') || upper.includes('H265') || upper.includes('HEVC')) tags.push('x265');
   return tags;
+}
+
+export function parseTorrentioStream(
+  stream: Record<string, unknown>,
+  mediaType: 'movie' | 'tv',
+  imdbId: string,
+  defaultSeason?: number,
+): TorrentItem | null {
+  const hash = extractInfoHash('', String(stream.infoHash || ''));
+  if (!hash) return null;
+
+  const rawTitle = String(stream.title || '').trim();
+  const rawName = String(stream.name || '').trim();
+  const lines = rawTitle
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  const metaIdx = lines.findIndex((l) => /[👤💾⚙]/u.test(l));
+  const titleLines = metaIdx >= 0 ? lines.slice(0, metaIdx) : lines;
+  const metaLine = metaIdx >= 0 ? lines[metaIdx] : '';
+
+  const seedMatch = metaLine.match(/👤\s*(\d+)/u);
+  const sizeMatch = metaLine.match(/💾\s*([\d.,]+\s*(?:TB|GB|MB|KB|B))/iu);
+  const providerMatch = metaLine.match(/⚙️?\s*([^\n|]+)/u);
+
+  const packName = titleLines[0] || '';
+  const fileName = titleLines[1] || '';
+  let releaseName = packName || rawName || hash;
+  if (mediaType === 'movie' && fileName && fileName.length >= 15) {
+    releaseName = fileName;
+  }
+
+  const rawProvider = providerMatch ? providerMatch[1].trim() : 'Torrentio';
+  const providerSlug = normalizeTrackerSlug(rawProvider);
+  const providerLabel = PROVIDER_LABELS[providerSlug] || rawProvider;
+
+  const fullNorm = normalizeText(`${rawName} ${rawTitle}`);
+  const isForeignNoise = isForeignReleaseNoise(rawTitle);
+  const hasPtFlag = /(?:🇧🇷|🇵🇹)/u.test(rawTitle);
+  const hasEnFlag = /(?:🇬🇧|🇺🇸)/u.test(rawTitle);
+  const hasEsFlag = /🇪🇸/u.test(rawTitle);
+  const hasJaFlag = /🇯🇵/u.test(rawTitle);
+  const hasDubOrDual = /\b(dublado|dual[\s._-]*audio|dual|nacional|pt[\s._-]?br|portugues)\b/.test(fullNorm);
+  const hasLegOnly = /\blegendado\b/.test(fullNorm) && !/\b(dublado|dual|nacional)\b/.test(fullNorm);
+  const isBrProvider = BRAZILIAN_PROVIDERS.has(providerSlug);
+
+  const languages: string[] = [];
+  if ((hasPtFlag || hasDubOrDual || hasLegOnly || isBrProvider) && !isForeignNoise) {
+    if (hasLegOnly) {
+      languages.push('pt-sub');
+    } else {
+      languages.push('pt-BR');
+    }
+  }
+  if (hasEnFlag || /\b(dual|multi)\b/.test(fullNorm)) {
+    languages.push('en');
+  }
+  if (hasEsFlag) languages.push('es');
+  if (hasJaFlag) languages.push('ja');
+  if (languages.length === 0) languages.push('en');
+
+  const seasonSet = new Set(extractSeasonsFromText(`${packName} ${fileName}`));
+  if (mediaType === 'tv' && defaultSeason && defaultSeason > 0) {
+    seasonSet.add(defaultSeason);
+  }
+
+  let magnet = buildMagnetUri(hash, releaseName);
+  if (Array.isArray(stream.sources)) {
+    for (const s of stream.sources) {
+      const str = String(s || '').trim();
+      if (str.startsWith('tracker:')) {
+        const tr = str.slice('tracker:'.length).trim();
+        if (tr && !magnet.includes(encodeURIComponent(tr))) {
+          magnet += `&tr=${encodeURIComponent(tr)}`;
+        }
+      }
+    }
+  }
+
+  return {
+    id: `torrentio:${hash}`,
+    item_type: mediaType,
+    tmdb_id: '',
+    imdb_id: String(imdbId || '').toLowerCase(),
+    provider_slug: providerSlug,
+    provider_label: providerLabel,
+    provider_url: '',
+    release_name: releaseName,
+    magnet_uri: magnet,
+    info_hash: hash,
+    languages: Array.from(new Set(languages)),
+    seasons: Array.from(seasonSet).sort((a, b) => a - b),
+    inserted_at: '',
+    size_bytes: sizeMatch ? parseSizeToBytes(sizeMatch[1]) : 0,
+    quality_tags: extractQualityTagsFromName(`${rawName} ${rawTitle}`),
+    num_seeds: seedMatch ? Number.parseInt(seedMatch[1], 10) : 0,
+    num_peers: 0,
+    source: 'torrentio',
+  };
+}
+
+export function parseMicoLeaoStream(
+  stream: Record<string, unknown>,
+  mediaType: 'movie' | 'tv',
+  imdbId: string,
+  title: string,
+): TorrentItem | null {
+  const hash = extractInfoHash('', String(stream.infoHash || ''));
+  if (!hash) return null;
+
+  const streamTitle = String(stream.title || '').trim();
+  const normStream = normalizeText(streamTitle);
+  const normMovieTitle = normalizeText(title);
+  const releaseName =
+    streamTitle && (!normMovieTitle || !normStream.includes(normMovieTitle))
+      ? `${title} — ${streamTitle}`
+      : streamTitle || title || hash;
+
+  const languages = normStream.includes('dual') ? ['pt-BR', 'en'] : ['pt-BR'];
+  let magnet = buildMagnetUri(hash, releaseName);
+  if (Array.isArray(stream.sources)) {
+    for (const s of stream.sources) {
+      const str = String(s || '').trim();
+      const tr = str.startsWith('tracker:') ? str.slice('tracker:'.length).trim() : str;
+      if ((tr.startsWith('udp://') || tr.startsWith('http://') || tr.startsWith('https://')) && !magnet.includes(encodeURIComponent(tr))) {
+        magnet += `&tr=${encodeURIComponent(tr)}`;
+      }
+    }
+  }
+
+  return {
+    id: `micoleao:${hash}`,
+    item_type: mediaType,
+    tmdb_id: '',
+    imdb_id: String(imdbId || '').toLowerCase(),
+    provider_slug: 'micoleao',
+    provider_label: 'Mico-Leão Dublado',
+    provider_url: '',
+    release_name: releaseName,
+    magnet_uri: magnet,
+    info_hash: hash,
+    languages,
+    seasons: extractSeasonsFromText(releaseName),
+    inserted_at: '',
+    size_bytes: 0,
+    quality_tags: extractQualityTagsFromName(releaseName),
+    num_seeds: 0,
+    num_peers: 0,
+    source: 'micoleao',
+  };
 }
 
 // ===== In-Memory Singleton Stores =====
@@ -382,109 +685,181 @@ export async function loadAllTorrents(fetcher: typeof fetch = fetch): Promise<To
   return allTorrentsPromise;
 }
 
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  fetcher: typeof fetch,
+  timeoutMs = 7000,
+): Promise<T | null> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetcher(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    return (await resp.json()) as T;
+  } catch {
+    return null;
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
 export async function fetchExternalTorrentsByImdb(
   mediaType: 'movie' | 'tv',
   imdbId: string,
   title: string,
   fetcher: typeof fetch = fetch,
+  numberOfSeasons?: number,
 ): Promise<TorrentItem[]> {
   const cleanImdb = String(imdbId || '').trim().toLowerCase();
   if (!/^tt\d+$/.test(cleanImdb)) return [];
-  const cacheKey = `${mediaType}:${cleanImdb}`;
+  const seasonCount = mediaType === 'tv' ? Math.min(Math.max(Number(numberOfSeasons || 1), 1), 6) : 0;
+  const cacheKey = `${mediaType}:${cleanImdb}:${seasonCount}`;
   if (fetcher === fetch && externalCache.has(cacheKey)) {
     return externalCache.get(cacheKey)!;
   }
 
-  const items: TorrentItem[] = [];
+  const collected: TorrentItem[] = [];
+
   if (mediaType === 'tv') {
     const digits = cleanImdb.slice(2);
-    try {
-      const resp = await fetcher(`https://eztvx.to/api/get-torrents?imdb_id=${encodeURIComponent(digits)}&limit=50`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { torrents?: Record<string, unknown>[] };
-        for (const row of Array.isArray(data?.torrents) ? data.torrents : []) {
-          const name = String(row.title || row.filename || '').trim();
-          const magnet = String(row.magnet_url || '').trim() || buildMagnetUri(String(row.hash || ''), name);
-          if (!name || !magnet) continue;
-          const hash = extractInfoHash(magnet, String(row.hash || ''));
-          const s = Number.parseInt(String(row.season || ''), 10);
-          const seasons = Number.isFinite(s) && s > 0 ? [s] : [];
-          const dateUnix = Number(row.date_released_unix || 0);
-          items.push({
-            id: `eztv:${hash || String(row.id || name)}`,
-            item_type: 'tv',
+    const seasonNumbers = Array.from({ length: seasonCount }, (_, i) => i + 1);
+
+    const torrentioPromises = seasonNumbers.map(async (s) => {
+      const data = await fetchJsonWithTimeout<{ streams?: Record<string, unknown>[] }>(
+        `https://torrentio.strem.fun/language=portuguese/stream/series/${encodeURIComponent(cleanImdb)}:${s}:1.json`,
+        fetcher,
+      );
+      const rawStreams = Array.isArray(data?.streams) ? data.streams : [];
+      const parsed = rawStreams
+        .map((st) => parseTorrentioStream(st, 'tv', cleanImdb, s))
+        .filter((x): x is TorrentItem => x !== null);
+      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 15);
+      const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 5);
+      return [...br, ...intl];
+    });
+
+    const eztvPromise = (async () => {
+      const data = await fetchJsonWithTimeout<{ torrents?: Record<string, unknown>[] }>(
+        `https://eztvx.to/api/get-torrents?imdb_id=${encodeURIComponent(digits)}&limit=50`,
+        fetcher,
+      );
+      const out: TorrentItem[] = [];
+      for (const row of Array.isArray(data?.torrents) ? data.torrents : []) {
+        const name = String(row.title || row.filename || '').trim();
+        const magnet = String(row.magnet_url || '').trim() || buildMagnetUri(String(row.hash || ''), name);
+        if (!name || !magnet) continue;
+        const hash = extractInfoHash(magnet, String(row.hash || ''));
+        const s = Number.parseInt(String(row.season || ''), 10);
+        const seasons = Number.isFinite(s) && s > 0 ? [s] : [];
+        const dateUnix = Number(row.date_released_unix || 0);
+        out.push({
+          id: `eztv:${hash || String(row.id || name)}`,
+          item_type: 'tv',
+          tmdb_id: '',
+          imdb_id: cleanImdb,
+          provider_slug: 'eztv',
+          provider_label: 'EZTV',
+          provider_url: String(row.torrent_url || '').trim(),
+          release_name: name,
+          magnet_uri: magnet,
+          info_hash: hash,
+          languages: ['en'],
+          seasons,
+          inserted_at: dateUnix > 0 ? new Date(dateUnix * 1000).toISOString() : '',
+          size_bytes: Number(row.size_bytes || 0),
+          quality_tags: extractQualityTagsFromName(name),
+          num_seeds: Number(row.seeds || 0),
+          num_peers: Number(row.peers || 0),
+          source: 'eztv',
+        });
+      }
+      return out;
+    })();
+
+    const results = await Promise.allSettled([...torrentioPromises, eztvPromise]);
+    for (const res of results) {
+      if (res.status === 'fulfilled') collected.push(...res.value);
+    }
+  } else {
+    const torrentioPromise = (async () => {
+      const data = await fetchJsonWithTimeout<{ streams?: Record<string, unknown>[] }>(
+        `https://torrentio.strem.fun/language=portuguese/stream/movie/${encodeURIComponent(cleanImdb)}.json`,
+        fetcher,
+      );
+      const rawStreams = Array.isArray(data?.streams) ? data.streams : [];
+      const parsed = rawStreams
+        .map((st) => parseTorrentioStream(st, 'movie', cleanImdb))
+        .filter((x): x is TorrentItem => x !== null);
+      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 30);
+      const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 15);
+      return [...br, ...intl];
+    })();
+
+    const micoPromise = (async () => {
+      const data = await fetchJsonWithTimeout<{ streams?: Record<string, unknown>[] }>(
+        `https://27a5b2bfe3c0-stremio-brazilian-addon.baby-beamup.club/stream/movie/${encodeURIComponent(cleanImdb)}.json`,
+        fetcher,
+      );
+      const rawStreams = Array.isArray(data?.streams) ? data.streams : [];
+      return rawStreams
+        .map((st) => parseMicoLeaoStream(st, 'movie', cleanImdb, title))
+        .filter((x): x is TorrentItem => x !== null);
+    })();
+
+    const ytsPromise = (async () => {
+      const data = await fetchJsonWithTimeout<{ data?: { movies?: Record<string, unknown>[] } }>(
+        `https://yts.pw/api/v2/list_movies.json?query_term=${encodeURIComponent(cleanImdb)}`,
+        fetcher,
+      );
+      const out: TorrentItem[] = [];
+      const movies = Array.isArray(data?.data?.movies) ? data.data.movies : [];
+      for (const m of movies) {
+        const torrents = Array.isArray(m.torrents) ? (m.torrents as Record<string, unknown>[]) : [];
+        for (const t of torrents) {
+          const hash = extractInfoHash('', String(t.hash || ''));
+          if (!hash) continue;
+          const rel = [m.title || title, m.year || '', t.quality || '', t.type || '', 'YTS']
+            .filter(Boolean)
+            .join(' ');
+          out.push({
+            id: `yts:${hash}`,
+            item_type: 'movie',
             tmdb_id: '',
             imdb_id: cleanImdb,
-            provider_slug: 'eztv',
-            provider_label: 'EZTV',
-            provider_url: String(row.torrent_url || '').trim(),
-            release_name: name,
-            magnet_uri: magnet,
+            provider_slug: 'yts',
+            provider_label: 'YTS',
+            provider_url: String(t.url || m.url || '').trim(),
+            release_name: rel,
+            magnet_uri: buildMagnetUri(hash, rel),
             info_hash: hash,
             languages: ['en'],
-            seasons,
-            inserted_at: dateUnix > 0 ? new Date(dateUnix * 1000).toISOString() : '',
-            size_bytes: Number(row.size_bytes || 0),
-            quality_tags: extractQualityTagsFromName(name),
-            num_seeds: Number(row.seeds || 0),
-            num_peers: Number(row.peers || 0),
-            source: 'eztv',
+            seasons: [],
+            inserted_at: String(t.date_uploaded || ''),
+            size_bytes: Number(t.size_bytes || 0),
+            quality_tags: [t.quality, t.type].filter(Boolean).map(String),
+            num_seeds: Number(t.seeds || 0),
+            num_peers: Number(t.peers || 0),
+            source: 'yts',
           });
         }
       }
-    } catch {
-      // Ignore CORS/network errors quietly
-    }
-  } else {
-    try {
-      const resp = await fetcher(`https://yts.pw/api/v2/list_movies.json?query_term=${encodeURIComponent(cleanImdb)}`, {
-        headers: { Accept: 'application/json' },
-      });
-      if (resp.ok) {
-        const data = (await resp.json()) as { data?: { movies?: Record<string, unknown>[] } };
-        const movies = Array.isArray(data?.data?.movies) ? data.data.movies : [];
-        for (const m of movies) {
-          const torrents = Array.isArray(m.torrents) ? (m.torrents as Record<string, unknown>[]) : [];
-          for (const t of torrents) {
-            const hash = extractInfoHash('', String(t.hash || ''));
-            if (!hash) continue;
-            const rel = [m.title || title, m.year || '', t.quality || '', t.type || '', 'YTS']
-              .filter(Boolean)
-              .join(' ');
-            items.push({
-              id: `yts:${hash}`,
-              item_type: 'movie',
-              tmdb_id: '',
-              imdb_id: cleanImdb,
-              provider_slug: 'yts',
-              provider_label: 'YTS',
-              provider_url: String(t.url || m.url || '').trim(),
-              release_name: rel,
-              magnet_uri: buildMagnetUri(hash, rel),
-              info_hash: hash,
-              languages: ['en'],
-              seasons: [],
-              inserted_at: String(t.date_uploaded || ''),
-              size_bytes: Number(t.size_bytes || 0),
-              quality_tags: [t.quality, t.type].filter(Boolean).map(String),
-              num_seeds: Number(t.seeds || 0),
-              num_peers: Number(t.peers || 0),
-              source: 'yts',
-            });
-          }
-        }
-      }
-    } catch {
-      // Ignore CORS/network errors quietly
+      return out;
+    })();
+
+    const results = await Promise.allSettled([torrentioPromise, micoPromise, ytsPromise]);
+    for (const res of results) {
+      if (res.status === 'fulfilled') collected.push(...res.value);
     }
   }
 
+  const deduped = dedupeTorrents(collected);
   if (fetcher === fetch) {
-    externalCache.set(cacheKey, items);
+    externalCache.set(cacheKey, deduped);
   }
-  return items;
+  return deduped;
 }
 
 export async function getTorrentsForTitle(params: {
@@ -492,10 +867,11 @@ export async function getTorrentsForTitle(params: {
   tmdbId: string;
   imdbId?: string | null;
   title: string;
+  numberOfSeasons?: number;
   fetcher?: typeof fetch;
   enableExternalFallback?: boolean;
 }): Promise<TorrentItem[]> {
-  const { mediaType, tmdbId, imdbId, title, fetcher = fetch } = params;
+  const { mediaType, tmdbId, imdbId, title, numberOfSeasons, fetcher = fetch } = params;
   const externalEnabled = params.enableExternalFallback ?? (fetcher === fetch);
   const cleanTmdb = String(tmdbId || '').trim();
   const cleanImdb = String(imdbId || '').trim().toLowerCase();
@@ -503,7 +879,7 @@ export async function getTorrentsForTitle(params: {
   const [allLocal, extItems] = await Promise.all([
     loadAllTorrents(fetcher),
     externalEnabled && cleanImdb
-      ? fetchExternalTorrentsByImdb(mediaType, cleanImdb, title, fetcher)
+      ? fetchExternalTorrentsByImdb(mediaType, cleanImdb, title, fetcher, numberOfSeasons)
       : Promise.resolve([] as TorrentItem[]),
   ]);
 
