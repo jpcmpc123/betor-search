@@ -282,4 +282,41 @@ describe('PT-BR live torrent parsers & ranking', () => {
     expect(sorted[0].info_hash).toBe(comandoBr.info_hash);
     expect(sorted[1].info_hash).toBe(judasMultiSubs.info_hash);
   });
+
+  test('multi-audio packs that explicitly include Portuguese are preserved while NF Multi-Audio is tagged pt-multi', () => {
+    const toonsHub = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title:
+          '[ToonsHub] DAN DA DAN S01E01 1080p CR WEB-DL (Multi-Audio Multi-Subs) (English French German Spanish Tamil Telugu Italian Portuguese Hindi Dubs)\n' +
+          '👤 10 💾 1.62 GB ⚙️ NyaaSi\n' +
+          'Dubbed / Multi Audio / Multi Subs / 🇬🇧 / 🇵🇹 / 🇫🇷 / 🇩🇪 / 🇮🇳',
+        infoHash: '1111222233334444555566667777888899990000',
+      },
+      'tv',
+      'tt30217403',
+      1,
+    )!;
+    expect(isBrazilianTorrent(toonsHub)).toBe(true);
+    expect(isDubbedOrDualTorrent(toonsHub)).toBe(true);
+    expect(toonsHub.languages).toContain('pt-BR');
+
+    const varygNfMulti = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title:
+          'DAN DA DAN S02E01 1080p NF WEB-DL MULTi AAC2.0 H 264-VARYG (Multi-Audio Multi-Subs)\n' +
+          '👤 15 💾 1.05 GB ⚙️ NyaaSi\n' +
+          'Dubbed / Multi Audio / Multi Subs / 🇬🇧 / 🇮🇹 / 🇵🇹 / 🇪🇸 / 🇫🇷',
+        infoHash: 'aaaa22223333444455556666777788889999bbbb',
+      },
+      'tv',
+      'tt30217403',
+      2,
+    )!;
+    expect(isBrazilianTorrent(varygNfMulti)).toBe(true);
+    expect(isDubbedOrDualTorrent(varygNfMulti)).toBe(false);
+    expect(varygNfMulti.languages).toContain('pt-multi');
+    expect(varygNfMulti.languages).not.toContain('pt-BR');
+  });
 });

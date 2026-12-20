@@ -171,9 +171,11 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
         }
       });
       if (item.provider_slug) pMap.set(item.provider_slug, item.provider_label);
-      if (isBrazilianTorrent(item)) br++;
-      else intl++;
-      if (isDubbedOrDualTorrent(item)) dubbed++;
+      if (seasonFilter === 'all' || item.seasons.includes(seasonFilter)) {
+        if (isBrazilianTorrent(item)) br++;
+        else intl++;
+        if (isDubbedOrDualTorrent(item)) dubbed++;
+      }
     }
     return {
       seasons: Array.from(sSet).sort((a, b) => a - b),
@@ -183,7 +185,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
       dubbedCount: dubbed,
       intlCount: intl,
     };
-  }, [items]);
+  }, [items, seasonFilter]);
 
   const activeSubSeason = seasonFilter === 'all' ? (seasons[0] || 1) : seasonFilter;
   const shouldShowSubtitles = subRequested || (!loading && items.length > 0 && dubbedCount === 0 && Boolean(imdbId));
@@ -353,7 +355,12 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
           <button
             type="button"
-            onClick={() => setSeasonFilter('all')}
+            onClick={() => {
+              setSeasonFilter('all');
+              setLangFilter('all');
+              setSubShowAll(false);
+              setSubEpisode(1);
+            }}
             className={`px-2.5 py-1 rounded-[3px] text-[11px] font-semibold uppercase tracking-wider whitespace-nowrap border transition-colors cursor-pointer ${
               seasonFilter === 'all'
                 ? 'bg-[#00e054] border-[#00e054] text-[#14181c]'
@@ -366,7 +373,12 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
             <button
               key={s}
               type="button"
-              onClick={() => setSeasonFilter(s)}
+              onClick={() => {
+                setSeasonFilter(s);
+                setLangFilter('all');
+                setSubShowAll(false);
+                setSubEpisode(1);
+              }}
               className={`px-2.5 py-1 rounded-[3px] text-[11px] font-semibold uppercase tracking-wider whitespace-nowrap border transition-colors cursor-pointer ${
                 seasonFilter === s
                   ? 'bg-[#00e054] border-[#00e054] text-[#14181c]'
@@ -449,7 +461,9 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
               <Subtitles className="w-4 h-4 text-[#40bcf4] shrink-0" />
               <span className="font-semibold text-white">
                 {dubbedCount === 0
-                  ? 'Sem dublagem PT-BR — Legendas em Português'
+                  ? seasonFilter === 'all'
+                    ? 'Sem dublagem PT-BR — Legendas em Português'
+                    : `Sem dublagem PT-BR na T${String(seasonFilter).padStart(2, '0')} — Legendas em Português`
                   : 'Legendas em Português (OpenSubtitles)'}
               </span>
               {!subLoading && subtitles.length > 0 && (
