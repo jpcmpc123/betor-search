@@ -504,6 +504,12 @@ export async function buildStaticSite(options = {}) {
   const recentMovies = movieGroups.slice(0, 12).map((g) => buildExpandedTitle(g, cache[g.tmdbKey]));
   const recentSeries = seriesGroups.slice(0, 12).map((g) => buildExpandedTitle(g, cache[g.tmdbKey]));
   const recentTorrents = indexed.slice(0, 20).map((e) => buildExpandedTorrent(e, cache[e.tmdbKey]));
+  const trending = [...finalGroups]
+    .sort((a, b) => (b.torrentCount !== a.torrentCount ? b.torrentCount - a.torrentCount : b.latestSortTs - a.latestSortTs))
+    .slice(0, 36)
+    .map((g) => buildExpandedTitle(g, cache[g.tmdbKey]))
+    .filter((item) => item.poster_url || item.backdrop_url)
+    .slice(0, 12);
 
   const featured =
     [...recentMovies, ...recentSeries].find((item) => item.backdrop_url && item.poster_url) ||
@@ -515,6 +521,7 @@ export async function buildStaticSite(options = {}) {
 
   const homePayload = {
     featured,
+    trending,
     recent_movies: recentMovies,
     recent_series: recentSeries,
     recent_torrents: recentTorrents,

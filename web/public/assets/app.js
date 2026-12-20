@@ -331,6 +331,8 @@ function renderTorrentRow(item, { showThumb = true, showTitleLink = true } = {})
   if (item.provider_label) metaItems.push(esc(item.provider_label));
   if (seasonsStr) metaItems.push(esc(seasonsStr));
   if (sizeStr) metaItems.push(`<span class="torrent-size">${esc(sizeStr)}</span>`);
+  const seeds = Number(item.num_seeds || 0);
+  if (seeds > 0) metaItems.push(`<span class="torrent-seeds">↑ ${fmtNumber(seeds)}</span>`);
   if (tags) metaItems.push(`<span class="torrent-quality">${esc(tags)}</span>`);
   if (langStr) metaItems.push(esc(langStr));
   if (timeStr) metaItems.push(esc(timeStr));
@@ -1659,7 +1661,13 @@ async function renderRoute({ bypassCache = false } = {}) {
   routeAbort = new AbortController();
   const { signal } = routeAbort;
 
-  const url = new URL(window.location.href);
+  let url = new URL(window.location.href);
+  if (url.hash && url.hash.startsWith('#/')) {
+    const hashTarget = new URL(url.hash.slice(1), window.location.origin);
+    const cleanTarget = `${stripBasePath(hashTarget.pathname, BASE_PATH)}${hashTarget.search}`;
+    history.replaceState({}, '', withBasePath(cleanTarget, BASE_PATH));
+    url = new URL(window.location.href);
+  }
   const pathname = stripBasePath(url.pathname, BASE_PATH);
   const nextRouteKey = pathname;
   const softTransition = nextRouteKey === currentRouteKey && !bypassCache;
@@ -1698,9 +1706,9 @@ async function renderRoute({ bypassCache = false } = {}) {
       rewriteLinksWithBase(rootEl);
       return;
     }
-    const detailMatch = pathname.match(/^\/titulo\/(movie|tv)\/([0-9]+)$/);
+    const detailMatch = pathname.match(/^\/titulo\/(movie|tv)\/([0-9]+|tt[0-9]+)$/i);
     if (detailMatch) {
-      await renderDetail(detailMatch[1], detailMatch[2], signal, { bypassCache });
+      await renderDetail(detailMatch[1].toLowerCase(), detailMatch[2], signal, { bypassCache });
       rewriteLinksWithBase(rootEl);
       return;
     }
