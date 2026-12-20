@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  computePopularitySizeScore,
   dedupeTorrents,
   isBrazilianTorrent,
   isDubbedOrDualTorrent,
   normalizeTrackerSlug,
   parseMicoLeaoStream,
+  parseOpenSubtitlesResponse,
   parseSizeToBytes,
   parseTorrentioStream,
   sortTorrents,
@@ -153,5 +155,66 @@ describe('PT-BR live torrent parsers & ranking', () => {
       'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
       'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     ]);
+  });
+
+  test('popularity_size ranks big + popular releases ahead of small ones and demotes dead torrents', () => {
+    const bigPopular = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title: 'Nathan for You S01E01 1080p AMZN WEB-DL\n👤 208 💾 1.49 GB ⚙️ ThePirateBay',
+        infoHash: '1111111111111111111111111111111111111111',
+      },
+      'tv',
+      'tt2297757',
+      1,
+    )!;
+    const smallMoreSeeds = parseTorrentioStream(
+      {
+        name: 'Torrentio\n1080p',
+        title: 'Nathan for You S01 1080p x265\n👤 636 💾 576.95 MB ⚙️ 1337x',
+        infoHash: '2222222222222222222222222222222222222222',
+      },
+      'tv',
+      'tt2297757',
+      1,
+    )!;
+    const deadHuge = parseTorrentioStream(
+      {
+        name: 'Torrentio\n4k',
+        title: 'Nathan for You S01 2160p REMUX\n👤 0 💾 50 GB ⚙️ EXT',
+        infoHash: '3333333333333333333333333333333333333333',
+      },
+      'tv',
+      'tt2297757',
+      1,
+    )!;
+
+    expect(computePopularitySizeScore(bigPopular)).toBeGreaterThan(
+      computePopularitySizeScore(smallMoreSeeds),
+    );
+    const sorted = sortTorrents([deadHuge, smallMoreSeeds, bigPopular], 'popularity_size');
+    expect(sorted.map((x) => x.info_hash)).toEqual([
+      '1111111111111111111111111111111111111111',
+      '2222222222222222222222222222222222222222',
+      '3333333333333333333333333333333333333333',
+    ]);
+  });
+
+  test('parseOpenSubtitlesResponse keeps only https PT-BR/PT-PT subs, dedupes, and prioritizes PT-BR', () => {
+    const subs = parseOpenSubtitlesResponse([
+      { id: '1', lang: 'eng', url: 'https://subs5.strem.io/en.srt', subtitleFileName: 'en.srt' },
+      { id: '2', lang: 'por', url: 'https://subs5.strem.io/pt.srt', subtitleFileName: 'pt.srt', releaseGroup: 'NTb' },
+      { id: '3', lang: 'pob', url: 'https://subs5.strem.io/pob.srt', subtitleFileName: 'pob.srt', releaseGroup: 'SiGMA', fpsMilli: 23976 },
+      { id: '4', lang: 'pob', url: 'https://subs5.strem.io/pob.srt', subtitleFileName: 'dup.srt' },
+      { id: '5', lang: 'pob', url: 'http://insecure.example/sub.srt', subtitleFileName: 'bad.srt' },
+    ]);
+
+    expect(subs.length).toBe(2);
+    expect(subs[0].lang).toBe('pt-BR');
+    expect(subs[0].lang_label).toBe('PT-BR');
+    expect(subs[0].release_group).toBe('SiGMA');
+    expect(subs[0].fps).toBe('23.976');
+    expect(subs[1].lang).toBe('pt');
+    expect(subs[1].lang_label).toBe('PT-PT');
   });
 });

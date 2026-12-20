@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Copy, Check, Magnet, Search, Loader2, ArrowUp } from 'lucide-react';
+import { Copy, Check, Magnet, Search, Loader2, ArrowUp, Subtitles, Download } from 'lucide-react';
 import {
   enrichTorrentsWithLiveStats,
+  fetchPortugueseSubtitles,
   formatBytes,
   getTorrentsForTitle,
   isBrazilianTorrent,
+  isDubbedOrDualTorrent,
   sortTorrents,
+  type SubtitleItem,
   type TorrentItem,
   type TorrentSortMode,
 } from '../services/torrents';
@@ -90,6 +93,12 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
   const [visibleLimit, setVisibleLimit] = useState(INITIAL_LIMIT);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [subtitles, setSubtitles] = useState<SubtitleItem[]>([]);
+  const [subLoading, setSubLoading] = useState(false);
+  const [subRequested, setSubRequested] = useState(false);
+  const [subShowAll, setSubShowAll] = useState(false);
+  const [subEpisode, setSubEpisode] = useState(1);
+
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
@@ -102,6 +111,10 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
     setProviderFilter('');
     setQuery('');
     setVisibleLimit(INITIAL_LIMIT);
+    setSubtitles([]);
+    setSubRequested(false);
+    setSubShowAll(false);
+    setSubEpisode(1);
 
     getTorrentsForTitle({
       mediaType,
@@ -135,11 +148,12 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
     };
   }, [mediaType, tmdbId, imdbId, title, numberOfSeasons]);
 
-  const { seasons, qualities, providers, brCount, intlCount } = useMemo(() => {
+  const { seasons, qualities, providers, brCount, dubbedCount, intlCount } = useMemo(() => {
     const sSet = new Set<number>();
     const qSet = new Set<string>();
     const pMap = new Map<string, string>();
     let br = 0;
+    let dubbed = 0;
     let intl = 0;
     for (const item of items) {
       item.seasons.forEach((s) => sSet.add(s));
@@ -151,15 +165,54 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
       if (item.provider_slug) pMap.set(item.provider_slug, item.provider_label);
       if (isBrazilianTorrent(item)) br++;
       else intl++;
+      if (isDubbedOrDualTorrent(item)) dubbed++;
     }
     return {
       seasons: Array.from(sSet).sort((a, b) => a - b),
       qualities: Array.from(qSet),
       providers: Array.from(pMap.entries()).map(([slug, label]) => ({ slug, label })),
       brCount: br,
+      dubbedCount: dubbed,
       intlCount: intl,
     };
   }, [items]);
+
+  const activeSubSeason = seasonFilter === 'all' ? (seasons[0] || 1) : seasonFilter;
+  const shouldShowSubtitles = subRequested || (!loading && items.length > 0 && dubbedCount === 0 && Boolean(imdbId));
+
+  useEffect(() => {
+    if (!shouldShowSubtitles || !imdbId) return;
+    let active = true;
+    setSubLoading(true);
+    fetchPortugueseSubtitles({
+      mediaType,
+      imdbId,
+      season: activeSubSeason,
+      episode: subEpisode,
+    })
+      .then((found) => {
+        if (!active) return;
+        setSubtitles(found);
+        setSubLoading(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setSubtitles([]);
+        setSubLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [shouldShowSubtitles, mediaType, imdbId, activeSubSeason, subEpisode]);
+
+  const subtitleGroups = useMemo(() => {
+    const groups = new Set<string>();
+    for (const s of subtitles) {
+      const grp = s.release_group.trim().toLowerCase();
+      if (grp.length >= 3) groups.add(grp);
+    }
+    return groups;
+  }, [subtitles]);
 
   const filtered = useMemo(() => {
     const qLow = query.trim().toLowerCase();
@@ -265,6 +318,20 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
               Inglês / Original ({intlCount})
             </button>
           )}
+          {Boolean(imdbId) && dubbedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setSubRequested((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                shouldShowSubtitles
+                  ? 'bg-[#40bcf4]/15 border-[#40bcf4]/60 text-[#40bcf4]'
+                  : 'bg-[#1c2228] border-[#303844] text-[#99aabb] hover:text-white'
+              }`}
+            >
+              <Subtitles className="w-3 h-3" />
+              Legendas PT-BR
+            </button>
+          )}
         </div>
 
         <span className="text-[11px] text-[#7c8ea0]">
@@ -358,12 +425,115 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
           aria-label="Ordenar torrents"
           className="h-8 px-2 rounded-[3px] bg-[#1c2228] border border-[#303844] text-[12px] text-[#ddeeff] focus:outline-none focus:border-[#00e054]"
         >
-          <option value="best">Melhor (PT-BR + Seeds)</option>
+          <option value="best">Melhor (PT-BR + População + Tamanho)</option>
+          <option value="popularity_size">Maior população + tamanho</option>
           <option value="seeds">Mais seeds</option>
-          <option value="recent">Mais recentes</option>
           <option value="size_desc">Maior tamanho</option>
+          <option value="recent">Mais recentes</option>
         </select>
       </div>
+
+      {/* Legendas PT-BR (exibidas automaticamente quando não há dublagem) */}
+      {shouldShowSubtitles && (
+        <div className="rounded-[4px] border border-[#40bcf4]/40 bg-[#18222b] p-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[12px]">
+              <Subtitles className="w-4 h-4 text-[#40bcf4] shrink-0" />
+              <span className="font-semibold text-white">
+                {dubbedCount === 0
+                  ? 'Sem dublagem PT-BR — Legendas em Português'
+                  : 'Legendas em Português (OpenSubtitles)'}
+              </span>
+              {!subLoading && subtitles.length > 0 && (
+                <span className="text-[11px] text-[#40bcf4]">
+                  ({subtitles.length})
+                </span>
+              )}
+            </div>
+
+            {mediaType === 'tv' && (
+              <div className="flex items-center gap-1.5 text-[11px]">
+                <span className="text-[#99aabb]">T{String(activeSubSeason).padStart(2, '0')}</span>
+                <select
+                  value={subEpisode}
+                  onChange={(e) => setSubEpisode(Number(e.target.value))}
+                  aria-label="Episódio da legenda"
+                  className="h-7 px-1.5 rounded-[3px] bg-[#14181c] border border-[#303844] text-[11px] text-[#ddeeff] focus:outline-none focus:border-[#40bcf4]"
+                >
+                  {Array.from({ length: 24 }, (_, idx) => idx + 1).map((ep) => (
+                    <option key={ep} value={ep}>
+                      Ep {String(ep).padStart(2, '0')}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {subLoading ? (
+            <div className="flex items-center gap-2 text-[12px] text-[#99aabb] py-1">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#40bcf4]" />
+              <span>Buscando legendas PT-BR...</span>
+            </div>
+          ) : subtitles.length === 0 ? (
+            <p className="text-[12px] text-[#7c8ea0]">
+              Nenhuma legenda em Português encontrada no OpenSubtitles para este {mediaType === 'tv' ? `episódio (T${String(activeSubSeason).padStart(2, '0')}E${String(subEpisode).padStart(2, '0')})` : 'filme'}.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {(subShowAll ? subtitles : subtitles.slice(0, 5)).map((sub) => (
+                <div
+                  key={sub.id}
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-[3px] border border-[#303844] bg-[#14181c]/70 px-2.5 py-2"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="font-mono text-[11px] text-[#ddeeff] break-words">
+                      {sub.release_name}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-[#99aabb]">
+                      <span
+                        className={`px-1.5 py-0.5 rounded-[2px] font-semibold leading-none ${
+                          sub.lang === 'pt-BR'
+                            ? 'bg-[#00e054]/15 text-[#00e054] border border-[#00e054]/40'
+                            : 'bg-[#40bcf4]/15 text-[#40bcf4] border border-[#40bcf4]/40'
+                        }`}
+                      >
+                        {sub.lang_label}
+                      </span>
+                      {sub.release_group && (
+                        <span className="px-1.5 py-0.5 rounded-[2px] bg-[#2c3440] text-[#ddeeff] leading-none">
+                          {sub.release_group}
+                        </span>
+                      )}
+                      {sub.release_format && <span>{sub.release_format}</span>}
+                      {sub.fps && <span>{sub.fps} fps</span>}
+                    </div>
+                  </div>
+                  <a
+                    href={sub.url}
+                    download={sub.filename}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center justify-center gap-1 h-7 px-2.5 rounded-[3px] bg-[#40bcf4] hover:bg-[#5ec8f8] text-[#14181c] text-[10px] font-bold uppercase tracking-wider shrink-0 transition-colors"
+                  >
+                    <Download className="w-3 h-3" />
+                    Baixar .SRT
+                  </a>
+                </div>
+              ))}
+              {subtitles.length > 5 && (
+                <button
+                  type="button"
+                  onClick={() => setSubShowAll((v) => !v)}
+                  className="text-[11px] text-[#40bcf4] hover:text-white transition-colors cursor-pointer"
+                >
+                  {subShowAll ? 'Mostrar menos legendas' : `Ver todas as ${subtitles.length} legendas`}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Lista de releases */}
       {showing.length === 0 ? (
@@ -377,6 +547,10 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
             const size = formatBytes(item.size_bytes);
             const relDate = formatRelativeDate(item.inserted_at);
             const isCopied = copiedId === item.id;
+            const releaseLow = (item.release_name || '').toLowerCase();
+            const hasMatchingSub =
+              subtitleGroups.size > 0 &&
+              Array.from(subtitleGroups).some((grp) => releaseLow.includes(grp));
 
             return (
               <div
@@ -401,6 +575,12 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
                         {lang.label}
                       </span>
                     )}
+                    {hasMatchingSub && !lang?.isBr && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-[2px] bg-[#40bcf4]/15 text-[#40bcf4] border border-[#40bcf4]/40 font-semibold leading-none">
+                        <Subtitles className="w-2.5 h-2.5" />
+                        Legenda .SRT
+                      </span>
+                    )}
                     <span className="px-1.5 py-0.5 rounded-[2px] bg-[#2c3440] text-[#ddeeff] leading-none">
                       {item.provider_label}
                     </span>
@@ -409,7 +589,7 @@ export const TorrentsPanel: React.FC<TorrentsPanelProps> = ({
                         {item.seasons.map((s) => `T${String(s).padStart(2, '0')}`).join(', ')}
                       </span>
                     )}
-                    {size && <span className="font-mono text-[#ddeeff]">{size}</span>}
+                    {size && <span className="font-mono font-semibold text-white">{size}</span>}
                     {item.num_seeds > 0 && (
                       <span className="inline-flex items-center gap-0.5 font-mono text-[#00e054] font-semibold">
                         <ArrowUp className="w-3 h-3" />

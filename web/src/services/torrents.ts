@@ -38,7 +38,21 @@ export interface TorrentCountsIndex {
   byImdb: Record<string, number>;
 }
 
-export type TorrentSortMode = 'best' | 'seeds' | 'recent' | 'size_desc';
+export type TorrentSortMode = 'best' | 'popularity_size' | 'seeds' | 'recent' | 'size_desc';
+
+export interface SubtitleItem {
+  id: string;
+  url: string;
+  lang: 'pt-BR' | 'pt';
+  lang_label: string;
+  filename: string;
+  release_name: string;
+  release_group: string;
+  release_format: string;
+  fps: string;
+  season?: number;
+  episode?: number;
+}
 
 const PUBLIC_TRACKERS = [
   'udp://tracker.opentrackr.org:1337/announce',
@@ -264,11 +278,38 @@ export function dedupeTorrents(items: TorrentItem[]): TorrentItem[] {
   return out;
 }
 
+export function computePopularitySizeScore(
+  item: Pick<TorrentItem, 'num_seeds' | 'size_bytes'>,
+): number {
+  const seeds = Math.max(0, Number(item.num_seeds || 0));
+  const sizeMB = Math.max(0, Number(item.size_bytes || 0)) / (1024 * 1024);
+  // Log-scale blend of popularity (seeds) and file size; slightly favors larger files when seeded.
+  return Math.log10(seeds + 1) * 1.0 + Math.log10(sizeMB + 1) * 1.2;
+}
+
+function compareByPopularityAndSize(a: TorrentItem, b: TorrentItem): number {
+  const aLive = a.num_seeds > 0 ? 1 : 0;
+  const bLive = b.num_seeds > 0 ? 1 : 0;
+  if (bLive !== aLive) return bLive - aLive;
+  const dScore = computePopularitySizeScore(b) - computePopularitySizeScore(a);
+  if (Math.abs(dScore) > 1e-6) return dScore;
+  if (b.num_seeds !== a.num_seeds) return b.num_seeds - a.num_seeds;
+  return b.size_bytes - a.size_bytes;
+}
+
 export function sortTorrents(items: TorrentItem[], mode: TorrentSortMode = 'best'): TorrentItem[] {
   const copy = [...items];
   copy.sort((a, b) => {
+    if (mode === 'popularity_size') {
+      const cmp = compareByPopularityAndSize(a, b);
+      if (cmp !== 0) return cmp;
+      const dTier = languageRankTier(b) - languageRankTier(a);
+      if (dTier !== 0) return dTier;
+      return (Date.parse(b.inserted_at) || 0) - (Date.parse(a.inserted_at) || 0);
+    }
     if (mode === 'seeds') {
       if (b.num_seeds !== a.num_seeds) return b.num_seeds - a.num_seeds;
+      if (b.size_bytes !== a.size_bytes) return b.size_bytes - a.size_bytes;
       const dTier = languageRankTier(b) - languageRankTier(a);
       if (dTier !== 0) return dTier;
       return (Date.parse(b.inserted_at) || 0) - (Date.parse(a.inserted_at) || 0);
@@ -276,16 +317,18 @@ export function sortTorrents(items: TorrentItem[], mode: TorrentSortMode = 'best
     if (mode === 'recent') {
       const dt = (Date.parse(b.inserted_at) || 0) - (Date.parse(a.inserted_at) || 0);
       if (dt !== 0) return dt;
-      return b.num_seeds - a.num_seeds;
+      return compareByPopularityAndSize(a, b);
     }
     if (mode === 'size_desc') {
       if (b.size_bytes !== a.size_bytes) return b.size_bytes - a.size_bytes;
-      return b.num_seeds - a.num_seeds;
+      if (b.num_seeds !== a.num_seeds) return b.num_seeds - a.num_seeds;
+      return languageRankTier(b) - languageRankTier(a);
     }
-    // 'best': Dublado/Dual PT-BR > Legendado PT-BR > Internacional, depois mais seeds, depois mais recente
+    // 'best': Dublado/Dual PT-BR > Legendado PT-BR > Internacional; dentro de cada faixa, maior população + maior tamanho
     const dTier = languageRankTier(b) - languageRankTier(a);
     if (dTier !== 0) return dTier;
-    if (b.num_seeds !== a.num_seeds) return b.num_seeds - a.num_seeds;
+    const cmp = compareByPopularityAndSize(a, b);
+    if (cmp !== 0) return cmp;
     return (Date.parse(b.inserted_at) || 0) - (Date.parse(a.inserted_at) || 0);
   });
   return copy;
@@ -522,6 +565,7 @@ const countsListeners = new Set<() => void>();
 
 let allTorrentsPromise: Promise<TorrentItem[]> | null = null;
 const externalCache = new Map<string, TorrentItem[]>();
+const subtitleCache = new Map<string, SubtitleItem[]>();
 const liveStatsCache = new Map<string, { seeds: number; peers: number } | null>();
 
 function notifyCountsListeners(): void {
@@ -736,8 +780,8 @@ export async function fetchExternalTorrentsByImdb(
       const parsed = rawStreams
         .map((st) => parseTorrentioStream(st, 'tv', cleanImdb, s))
         .filter((x): x is TorrentItem => x !== null);
-      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 15);
-      const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 5);
+      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 15);
+      const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 8);
       return [...br, ...intl];
     });
 
@@ -793,8 +837,8 @@ export async function fetchExternalTorrentsByImdb(
       const parsed = rawStreams
         .map((st) => parseTorrentioStream(st, 'movie', cleanImdb))
         .filter((x): x is TorrentItem => x !== null);
-      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 30);
-      const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort((a, b) => b.num_seeds - a.num_seeds).slice(0, 15);
+      const br = parsed.filter((x) => isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 30);
+      const intl = parsed.filter((x) => !isBrazilianTorrent(x)).sort(compareByPopularityAndSize).slice(0, 15);
       return [...br, ...intl];
     })();
 
@@ -1013,3 +1057,88 @@ export async function browseTorrents(options: {
     providers: counts?.providers || [],
   };
 }
+
+export function parseOpenSubtitlesResponse(rawSubs: unknown[]): SubtitleItem[] {
+  if (!Array.isArray(rawSubs)) return [];
+  const seenUrls = new Set<string>();
+  const out: SubtitleItem[] = [];
+
+  for (const row of rawSubs) {
+    if (!row || typeof row !== 'object') continue;
+    const r = row as Record<string, unknown>;
+    const rawLang = String(r.lang || '').trim().toLowerCase();
+    const isPtBr = rawLang === 'pob' || rawLang === 'pt-br' || rawLang === 'pb';
+    const isPt = rawLang === 'por' || rawLang === 'pt' || rawLang === 'pt-pt';
+    if (!isPtBr && !isPt) continue;
+
+    const url = String(r.url || '').trim();
+    if (!url.startsWith('https://') || seenUrls.has(url)) continue;
+    seenUrls.add(url);
+
+    const filename = String(r.subtitleFileName || r.movieReleaseName || 'legenda.srt').trim();
+    const releaseName = String(r.movieReleaseName || filename).trim();
+    const releaseGroup = String(r.releaseGroup || '').trim();
+    const releaseFormat = String(r.releaseFormat || '').trim();
+    const fpsMilli = Number(r.fpsMilli || 0);
+    const fps = fpsMilli > 0 ? (fpsMilli / 1000).toFixed(3).replace(/\.?0+$/, '') : '';
+    const season = Number(r.season || 0);
+    const episode = Number(r.episode || 0);
+
+    out.push({
+      id: String(r.id || url),
+      url,
+      lang: isPtBr ? 'pt-BR' : 'pt',
+      lang_label: isPtBr ? 'PT-BR' : 'PT-PT',
+      filename,
+      release_name: releaseName,
+      release_group: releaseGroup,
+      release_format: releaseFormat,
+      fps,
+      season: season > 0 ? season : undefined,
+      episode: episode > 0 ? episode : undefined,
+    });
+  }
+
+  // Prioritize PT-BR (pob) over PT-PT (por), keeping releases with group info first
+  out.sort((a, b) => {
+    const dLang = (b.lang === 'pt-BR' ? 1 : 0) - (a.lang === 'pt-BR' ? 1 : 0);
+    if (dLang !== 0) return dLang;
+    const dGrp = (b.release_group ? 1 : 0) - (a.release_group ? 1 : 0);
+    if (dGrp !== 0) return dGrp;
+    return a.release_name.localeCompare(b.release_name);
+  });
+
+  return out;
+}
+
+export async function fetchPortugueseSubtitles(params: {
+  mediaType: 'movie' | 'tv';
+  imdbId?: string | null;
+  season?: number;
+  episode?: number;
+  fetcher?: typeof fetch;
+}): Promise<SubtitleItem[]> {
+  const { mediaType, imdbId, season = 1, episode = 1, fetcher = fetch } = params;
+  const cleanImdb = String(imdbId || '').trim().toLowerCase();
+  if (!/^tt\d+$/.test(cleanImdb)) return [];
+
+  const s = Math.max(1, Math.floor(Number(season || 1)));
+  const e = Math.max(1, Math.floor(Number(episode || 1)));
+  const cacheKey = mediaType === 'tv' ? `tv:${cleanImdb}:${s}:${e}` : `movie:${cleanImdb}`;
+  if (fetcher === fetch && subtitleCache.has(cacheKey)) {
+    return subtitleCache.get(cacheKey)!;
+  }
+
+  const endpoint =
+    mediaType === 'tv'
+      ? `https://opensubtitles-v3.strem.io/subtitles/series/${encodeURIComponent(cleanImdb)}:${s}:${e}.json`
+      : `https://opensubtitles-v3.strem.io/subtitles/movie/${encodeURIComponent(cleanImdb)}.json`;
+
+  const data = await fetchJsonWithTimeout<{ subtitles?: unknown[] }>(endpoint, fetcher, 7000);
+  const parsed = parseOpenSubtitlesResponse(Array.isArray(data?.subtitles) ? data.subtitles : []);
+  if (fetcher === fetch) {
+    subtitleCache.set(cacheKey, parsed);
+  }
+  return parsed;
+}
+
