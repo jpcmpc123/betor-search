@@ -162,11 +162,10 @@ export const BottomNav: React.FC = () => {
         <Zap className={iconCls} />
       </Link>
 
-      {/* 5. Profile (avatar com fallback para silhueta).
-          Sem conta logada, o clique leva para /signin (tela de login), como no app Letterboxd */}
+      {/* 5. Profile (avatar com fallback para silhueta) */}
       <Link
-        to={isAuthenticated ? `/${displayUsername}` : '/signin'}
-        aria-label={isAuthenticated ? t('nav_profile') : t('nav_sign_in')}
+        to={`/${displayUsername}`}
+        aria-label={t('nav_profile')}
         className={item(profileActive)}
       >
         {displayAvatar && !avatarError ? (

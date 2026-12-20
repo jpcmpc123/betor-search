@@ -257,28 +257,26 @@ export const ReviewsPage: React.FC = () => {
           </h1>
 
           <div className="flex items-center gap-1.5">
-            {isAuthenticated && (
-              <div className="inline-flex rounded bg-lb-surface border border-white/15 p-0.5 text-[10px] font-bold uppercase">
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('all')}
-                  className={`px-2 py-0.5 rounded-xs transition-colors cursor-pointer ${
-                    filterMode === 'all' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
-                  }`}
-                >
-                  {t('common_all')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFilterMode('mine')}
-                  className={`px-2 py-0.5 rounded-xs transition-colors cursor-pointer ${
-                    filterMode === 'mine' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
-                  }`}
-                >
-                  {t('reviews_filter_mine')}
-                </button>
-              </div>
-            )}
+            <div className="inline-flex rounded bg-lb-surface border border-white/15 p-0.5 text-[10px] font-bold uppercase">
+              <button
+                type="button"
+                onClick={() => setFilterMode('all')}
+                className={`px-2 py-0.5 rounded-xs transition-colors cursor-pointer ${
+                  filterMode === 'all' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
+                }`}
+              >
+                {t('common_all')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('mine')}
+                className={`px-2 py-0.5 rounded-xs transition-colors cursor-pointer ${
+                  filterMode === 'mine' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
+                }`}
+              >
+                {t('reviews_filter_mine')}
+              </button>
+            </div>
 
             <select
               value={selectedYear}
@@ -316,28 +314,26 @@ export const ReviewsPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2.5">
-          {isAuthenticated && (
-            <div className="inline-flex rounded bg-lb-surface border border-lb-elevated p-0.5 text-xs font-bold uppercase">
-              <button
-                type="button"
-                onClick={() => setFilterMode('all')}
-                className={`px-3 py-1 rounded-xs transition-colors cursor-pointer ${
-                  filterMode === 'all' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
-                }`}
-              >
-                {t('reviews_filter_all')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterMode('mine')}
-                className={`px-3 py-1 rounded-xs transition-colors cursor-pointer ${
-                  filterMode === 'mine' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
-                }`}
-              >
-                {t('reviews_filter_mine')}
-              </button>
-            </div>
-          )}
+          <div className="inline-flex rounded bg-lb-surface border border-lb-elevated p-0.5 text-xs font-bold uppercase">
+            <button
+              type="button"
+              onClick={() => setFilterMode('all')}
+              className={`px-3 py-1 rounded-xs transition-colors cursor-pointer ${
+                filterMode === 'all' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
+              }`}
+            >
+              {t('reviews_filter_all')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterMode('mine')}
+              className={`px-3 py-1 rounded-xs transition-colors cursor-pointer ${
+                filterMode === 'mine' ? 'bg-lb-green text-lb-bg' : 'text-lb-muted hover:text-white'
+              }`}
+            >
+              {t('reviews_filter_mine')}
+            </button>
+          </div>
 
           <select
             value={selectedYear}

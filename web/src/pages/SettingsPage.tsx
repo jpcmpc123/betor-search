@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Navigate, useSearchParams, useNavigate, useLocation } from 'react-router-dom';
+import { useSearchParams, useNavigate, useLocation } from 'react-router-dom';
 import { CheckCircle2, AlertTriangle, Film, Upload, Download, ImageIcon, X, Check, XCircle, Globe, User, FileSpreadsheet, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useApp } from '../context/AppContext';
@@ -88,7 +88,7 @@ const LanguageBlock: React.FC = () => {
 };
 
 export const SettingsPage: React.FC = () => {
-  const { isAuthenticated, loading } = useAuth();
+  const { loading } = useAuth();
   const { t } = useLanguage();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -108,10 +108,6 @@ export const SettingsPage: React.FC = () => {
       : 'profile';
 
   const setTab = (tab: TabKey) => setSearchParams({ tab });
-
-  if (!loading && !isAuthenticated && activeTab !== 'data') {
-    return <Navigate to="/signin" replace />;
-  }
 
   if (loading && activeTab !== 'data') {
     return (
@@ -178,15 +174,15 @@ interface ProfileForm {
 
 const ProfileTab: React.FC = () => {
   const { user: authUser, session, profile } = useAuth();
-  const { updateUser, top4MovieIds, openTop4Picker } = useApp();
+  const { user, updateUser, top4MovieIds, openTop4Picker } = useApp();
   const { t, language } = useLanguage();
   const isPt = language.startsWith('pt');
 
   const [form, setForm] = useState<ProfileForm>({
-    username: profile?.username ?? '',
-    location: '',
-    website: '',
-    bio: profile?.bio ?? '',
+    username: profile?.username ?? user.username ?? '',
+    location: user.location ?? '',
+    website: user.website ?? '',
+    bio: profile?.bio ?? user.bio ?? '',
   });
   const [extraFieldsAvailable, setExtraFieldsAvailable] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -267,7 +263,13 @@ const ProfileTab: React.FC = () => {
     }
 
     if (!supabase || !authUser) {
-      setNotice({ kind: 'error', message: t('cfg_supabase_missing') });
+      updateUser({
+        username: form.username,
+        bio: form.bio.slice(0, 1000),
+        location: form.location.trim().slice(0, 100),
+        website: trimmedWebsite.slice(0, 255),
+      });
+      setNotice({ kind: 'success', message: t('cfg_profile_updated') });
       return;
     }
 
@@ -446,7 +448,7 @@ const MobileField: React.FC<{ label: string; children: React.ReactNode }> = ({ l
 const MobileProfileSettings: React.FC<{ onOpenDataTab?: () => void }> = ({ onOpenDataTab }) => {
   const navigate = useNavigate();
   const { t, language } = useLanguage();
-  const { user: authUser, session, signOut } = useAuth();
+  const { user: authUser, session } = useAuth();
   const { user: appUser, updateUser, top4MovieIds, setTop4Movie } = useApp();
 
   // Barra preta do Header (✕ / ✓) dispara estes eventos
@@ -566,11 +568,6 @@ const MobileProfileSettings: React.FC<{ onOpenDataTab?: () => void }> = ({ onOpe
     }
   };
 
-  const handleSignOut = async () => {
-    await signOut();
-    navigate('/signin');
-  };
-
   // Mantém a ref da barra apontando para o save mais recente (com o form atual)
   handleSaveRef.current = handleSave;
 
@@ -596,15 +593,6 @@ const MobileProfileSettings: React.FC<{ onOpenDataTab?: () => void }> = ({ onOpe
           <span className="text-lb-muted text-[11px]">→</span>
         </button>
       )}
-
-      {/* Sign out */}
-      <button
-        type="button"
-        onClick={() => void handleSignOut()}
-        className="w-full bg-orange-500 text-white rounded-md py-2.5 font-bold text-sm cursor-pointer hover:bg-orange-600 transition-colors"
-      >
-        {t('nav_sign_out')}
-      </button>
 
       {/* Dark input rows */}
       <div className="space-y-4">

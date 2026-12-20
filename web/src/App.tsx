@@ -114,7 +114,6 @@ const FilmsPage = lazyWithRetry(() => import('./pages/FilmsPage'), 'FilmsPage');
 const SeriesPage = lazyWithRetry(() => import('./pages/SeriesPage'), 'SeriesPage');
 const ListDetailPage = lazyWithRetry(() => import('./pages/ListDetailPage'), 'ListDetailPage');
 const CreateListPage = lazyWithRetry(() => import('./pages/CreateListPage'), 'CreateListPage');
-const AuthPage = lazyWithRetry(() => import('./pages/AuthPage'), 'AuthPage');
 const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage'), 'SettingsPage');
 const BrowseDrilldownPage = lazyWithRetry(() => import('./pages/BrowseDrilldownPage'), 'BrowseDrilldownPage');
 const BrowseResultsPage = lazyWithRetry(() => import('./pages/BrowseResultsPage'), 'BrowseResultsPage');
@@ -167,8 +166,8 @@ const MemoizedRouteTree = React.memo(
             <Route path="/list/:id" element={<ListDetailPage />} />
             <Route path="/settings" element={<SettingsPage />} />
             <Route path="/import" element={<SettingsPage />} />
-            <Route path="/signin" element={<AuthPage />} />
-            <Route path="/signup" element={<AuthPage />} />
+            <Route path="/signin" element={<Navigate to="/" replace />} />
+            <Route path="/signup" element={<Navigate to="/" replace />} />
             <Route path="/search" element={<SearchPage />} />
             {/* BROWSE BY em cascata (drill-down) + grade de resultados filtrada */}
             <Route path="/browse/release-date" element={<BrowseDrilldownPage kind="decades" />} />
@@ -215,14 +214,6 @@ function AppShell() {
     if (hash && hash.startsWith('#/')) {
       navigate(hash.slice(1), { replace: true });
     }
-  }, [navigate]);
-
-  useEffect(() => {
-    const onRequireAuth = () => {
-      navigate('/signin');
-    };
-    window.addEventListener('mw:require-auth', onRequireAuth);
-    return () => window.removeEventListener('mw:require-auth', onRequireAuth);
   }, [navigate]);
 
   const [committedLocation, setCommittedLocation] = useState<Location>(location);

@@ -1711,23 +1711,19 @@ export const FilmPage: React.FC<{ isTvRoute?: boolean; disableSlideAnimation?: b
                     {userLogsForMovie.length > 0 ? t('film_log_again') : t('review_or_log')}
                   </button>
 
-                  {isAuthenticated && (
-                    <>
-                      <button
-                        onClick={() => setImagePicker('backdrop')}
-                        className="w-full py-2 px-3 text-lb-white hover:text-white hover:bg-[#4e6275] transition-colors cursor-pointer block text-xs"
-                      >
-                        {t('set_backdrop')}
-                      </button>
+                  <button
+                    onClick={() => setImagePicker('backdrop')}
+                    className="w-full py-2 px-3 text-lb-white hover:text-white hover:bg-[#4e6275] transition-colors cursor-pointer block text-xs"
+                  >
+                    {t('set_backdrop')}
+                  </button>
 
-                      <button
-                        onClick={() => setImagePicker('poster')}
-                        className="w-full py-2 px-3 text-lb-white hover:text-white hover:bg-[#4e6275] transition-colors cursor-pointer block text-xs"
-                      >
-                        {t('set_poster')}
-                      </button>
-                    </>
-                  )}
+                  <button
+                    onClick={() => setImagePicker('poster')}
+                    className="w-full py-2 px-3 text-lb-white hover:text-white hover:bg-[#4e6275] transition-colors cursor-pointer block text-xs"
+                  >
+                    {t('set_poster')}
+                  </button>
 
                   <button
                     onClick={() =>

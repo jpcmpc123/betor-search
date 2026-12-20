@@ -32,7 +32,7 @@ export const Header: React.FC<HeaderProps> = ({
   pushPhase = 'idle',
 }) => {
   const { user, openLogModal } = useApp();
-  const { isAuthenticated, profile, signOut } = useAuth();
+  const { isAuthenticated, profile } = useAuth();
   const { language, toggleLanguage, t } = useLanguage();
 
   // Authenticated profile takes precedence over the local/fake user
@@ -527,9 +527,7 @@ export const Header: React.FC<HeaderProps> = ({
           #14181c (sólido no topo) até transparente, opacidade 2/3 parada e
           0.85 no hover. Só existe nas rotas com backdrop (filme/série). */}
       {overBackdrop && <div className="site-header-bg hidden md:block" aria-hidden="true" />}
-      <div className={`relative max-w-[950px] mx-auto px-4 h-[52px] md:h-[72px] flex items-center justify-between md:justify-center gap-4 ${
-        isAuthenticated ? 'md:gap-28' : 'md:gap-24'
-      } ${
+      <div className={`relative max-w-[950px] mx-auto px-4 h-[52px] md:h-[72px] flex items-center justify-between md:justify-center gap-4 md:gap-20 ${
         overBackdrop ? '[text-shadow:0_1px_3px_rgba(0,0,0,0.8)] [&_svg]:drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]' : ''
       }`}>
         {/* Mobile-only (páginas de detalhe): os botões ← e ⋮ flutuantes são
@@ -565,8 +563,8 @@ export const Header: React.FC<HeaderProps> = ({
           </span>
         </Link>
 
-        {/* Mobile-only (páginas principais): seletor de idioma à esquerda para visitantes */}
-        {isMainPage && !isAuthenticated && (
+        {/* Mobile-only (páginas principais): seletor de idioma à esquerda */}
+        {isMainPage && (
           <button
             type="button"
             onClick={toggleLanguage}
@@ -644,159 +642,131 @@ export const Header: React.FC<HeaderProps> = ({
             isMainPage ? ' ml-auto md:ml-0' : ' md:ml-0'
           } items-center gap-3 md:gap-4 text-[12px] font-bold uppercase tracking-[0.075em] shrink-0`}
         >
-          {/* User Profile Dropdown (Desktop) or Sign In + Create Account (when logged out) */}
-          {!isAuthenticated ? (
-            <div className="flex items-center gap-2.5 md:gap-4">
-              {/* Seletor de idioma nas rotas secundárias do mobile (na Home mobile já fica à esquerda) */}
-              {!isMainPage && (
+          {/* Mobile language switcher on secondary routes */}
+          {!isMainPage && (
+            <button
+              type="button"
+              onClick={toggleLanguage}
+              aria-label={t('nav_language_label')}
+              title={language === 'pt-BR' ? 'English (US)' : 'Português (Brasil)'}
+              className="md:hidden flex min-h-[32px] text-[11px] text-[#9ab] hover:text-white border border-white/10 rounded px-2 py-1 items-center gap-1 bg-white/5 cursor-pointer transition-colors"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>{language === 'pt-BR' ? 'PT' : 'EN'}</span>
+            </button>
+          )}
+
+          {/* User Profile Dropdown (Desktop) */}
+          <div
+            ref={userMenuRef}
+            className="relative hidden md:block"
+            onMouseEnter={() => setIsUserMenuOpen(true)}
+            onMouseLeave={() => setIsUserMenuOpen(false)}
+          >
+            <button
+              type="button"
+              onClick={() => setIsUserMenuOpen((v) => !v)}
+              className="flex items-center gap-1.5 text-[#99aabb] hover:text-white transition-colors cursor-pointer"
+            >
+              {displayAvatar ? (
+                <img
+                  src={displayAvatar}
+                  alt={displayDisplayName}
+                  className="w-6 h-6 rounded-full object-cover border border-white/20 shrink-0"
+                />
+              ) : (
+                <div className="w-6 h-6 rounded-full bg-[#202830] border border-white/20 flex items-center justify-center text-[#99aabb] shrink-0">
+                  <User className="w-3.5 h-3.5" />
+                </div>
+              )}
+              <span className="text-[12px] font-bold tracking-[0.06em] uppercase whitespace-nowrap">
+                {displayUsername}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 -ml-0.5 stroke-[2.5]" />
+            </button>
+
+            {isUserMenuOpen && (
+              <div className="absolute -top-[7px] -left-[10px] min-w-[calc(100%+20px)] w-max bg-[#8995a0] rounded-[3px] shadow-[0_6px_20px_rgba(0,0,0,0.6)] border border-black/25 z-50 text-[12px] leading-[17px] font-normal normal-case tracking-normal select-none [text-shadow:none] [&_svg]:!drop-shadow-none">
+                {/* Cabeçalho integrado do menu (mesma largura da coluna inteira, igual ao Letterboxd) */}
                 <button
                   type="button"
-                  onClick={toggleLanguage}
-                  aria-label={t('nav_language_label')}
-                  title={language === 'pt-BR' ? 'English (US)' : 'Português (Brasil)'}
-                  className="md:hidden flex min-h-[32px] text-[11px] text-[#9ab] hover:text-white border border-white/10 rounded px-2 py-1 items-center gap-1 bg-white/5 cursor-pointer transition-colors"
+                  onClick={() => setIsUserMenuOpen(false)}
+                  className="w-full flex items-center gap-1.5 px-[9px] py-[6px] border-b border-[#73808c] text-white cursor-pointer"
                 >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>{language === 'pt-BR' ? 'PT' : 'EN'}</span>
+                  {displayAvatar ? (
+                    <img
+                      src={displayAvatar}
+                      alt={displayDisplayName}
+                      className="w-6 h-6 rounded-full object-cover border border-white/25 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-6 h-6 rounded-full bg-[#202830] border border-white/25 flex items-center justify-center text-[#99aabb] shrink-0">
+                      <User className="w-3.5 h-3.5" />
+                    </div>
+                  )}
+                  <span className="text-[12px] font-bold tracking-[0.06em] uppercase whitespace-nowrap text-white">
+                    {displayUsername}
+                  </span>
+                  <ChevronDown className="w-3.5 h-3.5 -ml-0.5 stroke-[2.5] text-white" />
                 </button>
-              )}
-              <Link
-                to="/signin"
-                className="flex min-h-[36px] md:min-h-0 items-center px-1.5 md:px-0 text-[11px] md:text-[12px] whitespace-nowrap transition-colors text-[#99aabb] hover:text-white"
-              >
-                {t('nav_sign_in')}
-              </Link>
-              <Link
-                to="/signup"
-                className="hidden md:flex items-center text-[12px] whitespace-nowrap transition-colors text-[#99aabb] hover:text-white"
-              >
-                {t('nav_create_account')}
-              </Link>
-            </div>
-          ) : (
-            <div
-              ref={userMenuRef}
-              className="relative hidden md:block"
-              onMouseEnter={() => setIsUserMenuOpen(true)}
-              onMouseLeave={() => setIsUserMenuOpen(false)}
-            >
-              <button
-                type="button"
-                onClick={() => setIsUserMenuOpen((v) => !v)}
-                className="flex items-center gap-1.5 text-[#99aabb] hover:text-white transition-colors cursor-pointer"
-              >
-                {displayAvatar ? (
-                  <img
-                    src={displayAvatar}
-                    alt={displayDisplayName}
-                    className="w-6 h-6 rounded-full object-cover border border-white/20 shrink-0"
-                  />
-                ) : (
-                  <div className="w-6 h-6 rounded-full bg-[#202830] border border-white/20 flex items-center justify-center text-[#99aabb] shrink-0">
-                    <User className="w-3.5 h-3.5" />
-                  </div>
-                )}
-                <span className="text-[12px] font-bold tracking-[0.06em] uppercase whitespace-nowrap">
-                  {displayUsername}
-                </span>
-                <ChevronDown className="w-3.5 h-3.5 -ml-0.5 stroke-[2.5]" />
-              </button>
 
-              {isUserMenuOpen && (
-                <div className="absolute -top-[7px] -left-[10px] min-w-[calc(100%+20px)] w-max bg-[#8995a0] rounded-[3px] shadow-[0_6px_20px_rgba(0,0,0,0.6)] border border-black/25 z-50 text-[12px] leading-[17px] font-normal normal-case tracking-normal select-none [text-shadow:none] [&_svg]:!drop-shadow-none">
-                  {/* Cabeçalho integrado do menu (mesma largura da coluna inteira, igual ao Letterboxd) */}
-                  <button
-                    type="button"
-                    onClick={() => setIsUserMenuOpen(false)}
-                    className="w-full flex items-center gap-1.5 px-[9px] py-[6px] border-b border-[#73808c] text-white cursor-pointer"
-                  >
-                    {displayAvatar ? (
-                      <img
-                        src={displayAvatar}
-                        alt={displayDisplayName}
-                        className="w-6 h-6 rounded-full object-cover border border-white/25 shrink-0"
-                      />
-                    ) : (
-                      <div className="w-6 h-6 rounded-full bg-[#202830] border border-white/25 flex items-center justify-center text-[#99aabb] shrink-0">
-                        <User className="w-3.5 h-3.5" />
-                      </div>
-                    )}
-                    <span className="text-[12px] font-bold tracking-[0.06em] uppercase whitespace-nowrap text-white">
-                      {displayUsername}
-                    </span>
-                    <ChevronDown className="w-3.5 h-3.5 -ml-0.5 stroke-[2.5] text-white" />
-                  </button>
-
-                  <div className="py-1">
-                    {[
-                      { label: t('nav_home'), to: '/' },
-                      { label: t('nav_profile'), to: `/${encodeURIComponent(displayUsername)}` },
-                      { label: t('nav_films'), to: `/${encodeURIComponent(displayUsername)}?tab=films` },
-                      { label: t('hdr_diary'), to: `/${encodeURIComponent(displayUsername)}/diary` },
-                      { label: t('reviews_label'), to: `/${encodeURIComponent(displayUsername)}?tab=reviews` },
-                      { label: t('hdr_watchlist'), to: `/${encodeURIComponent(displayUsername)}/watchlist` },
-                      { label: t('nav_lists'), to: `/${encodeURIComponent(displayUsername)}/lists` },
-                      { label: t('pp_likes'), to: `/${encodeURIComponent(displayUsername)}?tab=likes` },
-                    ].map((item) => (
-                      <Link
-                        key={item.label}
-                        to={item.to}
-                        onClick={() => setIsUserMenuOpen(false)}
-                        className="block px-3.5 py-[4px] text-[#202830] hover:bg-[#66727e] hover:text-white transition-colors whitespace-nowrap"
-                      >
-                        {item.label}
-                      </Link>
-                    ))}
-
-                    <div className="border-t border-[#73808c] my-1" />
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        toggleLanguage();
-                        setIsUserMenuOpen(false);
-                      }}
-                      className="w-full text-left flex items-center justify-between gap-3 px-3.5 py-[4px] text-[#202830] hover:bg-[#66727e] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      <span>{t('nav_language_tick')}</span>
-                      <span className="text-[10px] font-bold uppercase opacity-75">
-                        {language === 'pt-BR' ? 'PT' : 'EN'}
-                      </span>
-                    </button>
+                <div className="py-1">
+                  {[
+                    { label: t('nav_home'), to: '/' },
+                    { label: t('nav_profile'), to: `/${encodeURIComponent(displayUsername)}` },
+                    { label: t('nav_films'), to: `/${encodeURIComponent(displayUsername)}?tab=films` },
+                    { label: t('hdr_diary'), to: `/${encodeURIComponent(displayUsername)}/diary` },
+                    { label: t('reviews_label'), to: `/${encodeURIComponent(displayUsername)}?tab=reviews` },
+                    { label: t('hdr_watchlist'), to: `/${encodeURIComponent(displayUsername)}/watchlist` },
+                    { label: t('nav_lists'), to: `/${encodeURIComponent(displayUsername)}/lists` },
+                    { label: t('pp_likes'), to: `/${encodeURIComponent(displayUsername)}?tab=likes` },
+                  ].map((item) => (
                     <Link
-                      to="/settings"
+                      key={item.label}
+                      to={item.to}
                       onClick={() => setIsUserMenuOpen(false)}
                       className="block px-3.5 py-[4px] text-[#202830] hover:bg-[#66727e] hover:text-white transition-colors whitespace-nowrap"
                     >
-                      {t('nav_settings')}
+                      {item.label}
                     </Link>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsUserMenuOpen(false);
-                        void signOut();
-                      }}
-                      className="w-full text-left block px-3.5 py-[4px] text-[#202830] hover:bg-[#66727e] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-                    >
-                      {t('nav_sign_out')}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+                  ))}
 
-          {/* Activity Zap Icon (Desktop — exibido apenas quando logado, igual ao Letterboxd) */}
-          {isAuthenticated && (
-            <Link
-              to="/activity"
-              className="hidden md:flex items-center justify-center text-[#99aabb] hover:text-white transition-colors"
-              title={t('nav_activity')}
-              aria-label={t('nav_activity')}
-            >
-              <Zap className="w-[15px] h-[15px] fill-current stroke-[1.8]" />
-            </Link>
-          )}
+                  <div className="border-t border-[#73808c] my-1" />
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleLanguage();
+                      setIsUserMenuOpen(false);
+                    }}
+                    className="w-full text-left flex items-center justify-between gap-3 px-3.5 py-[4px] text-[#202830] hover:bg-[#66727e] hover:text-white transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{t('nav_language_tick')}</span>
+                    <span className="text-[10px] font-bold uppercase opacity-75">
+                      {language === 'pt-BR' ? 'PT' : 'EN'}
+                    </span>
+                  </button>
+                  <Link
+                    to="/settings"
+                    onClick={() => setIsUserMenuOpen(false)}
+                    className="block px-3.5 py-[4px] text-[#202830] hover:bg-[#66727e] hover:text-white transition-colors whitespace-nowrap"
+                  >
+                    {t('nav_settings')}
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Activity Zap Icon (Desktop) */}
+          <Link
+            to="/activity"
+            className="hidden md:flex items-center justify-center text-[#99aabb] hover:text-white transition-colors"
+            title={t('nav_activity')}
+            aria-label={t('nav_activity')}
+          >
+            <Zap className="w-[15px] h-[15px] fill-current stroke-[1.8]" />
+          </Link>
 
           {/* Desktop Navigation Links (funções do site: FILMES, SÉRIES, CRÍTICAS, LISTAS) */}
           <nav
@@ -853,144 +823,99 @@ export const Header: React.FC<HeaderProps> = ({
             </Link>
           </nav>
 
-          {/* Search + Botão "+ REGISTRAR ⌄" (Desktop):
-              - Quando deslogado: exibe a pílula escura aberta (igual ao Letterboxd sem login).
-              - Quando logado: ao clicar na lupa (🔍), ela vira um "✕", oculta o botão
-                "+ REGISTRAR ⌄" com efeito de transição e abre a pílula branca no lugar dele;
-                o botão "+ REGISTRAR ⌄" só volta ao clicar no "✕". */}
+          {/* Search + Botão "+ REGISTRAR ⌄" (Desktop) */}
           <div ref={searchRef} className="relative hidden md:flex items-center">
-            {!isAuthenticated ? (
-              <form
-                onSubmit={submitSearch}
-                className="group flex items-center h-[30px] w-[150px] rounded-full bg-[#2c3440]/90 hover:bg-[#343e4c] focus-within:bg-white transition-colors px-3 [text-shadow:none] [&_svg]:!drop-shadow-none"
-              >
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') submitSearch(e);
-                    if (e.key === 'Escape') {
-                      setSearchQuery('');
-                    }
+            <div className="flex items-center gap-3">
+              {/* Botão alternador: Lupa (🔍) quando fechado -> X (✕) quando aberto */}
+              {isSearchExpanded ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSearchExpanded(false);
+                    setSearchQuery('');
                   }}
-                  aria-label={t('search_placeholder')}
-                  className="no-focus-ring flex-1 min-w-0 h-full bg-transparent text-xs text-[#99aabb] focus:text-gray-900 placeholder-transparent border-0 outline-none p-0 normal-case tracking-normal font-normal"
-                />
-                {searchQuery ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery('');
+                  className="text-[#99aabb] hover:text-white p-0.5 transition-all duration-200 cursor-pointer flex items-center justify-center"
+                  title={t('search_clear')}
+                  aria-label={t('search_clear')}
+                >
+                  <X className="w-[18px] h-[18px] stroke-[2.4]" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsSearchExpanded(true);
+                    window.requestAnimationFrame(() => {
+                      desktopSearchInputRef.current?.focus();
+                    });
+                  }}
+                  className="text-[#99aabb] hover:text-white p-0.5 transition-all duration-200 cursor-pointer flex items-center justify-center"
+                  title={t('search_label')}
+                  aria-label={t('search_label')}
+                >
+                  <Search className="w-[17px] h-[17px] stroke-[2.2]" />
+                </button>
+              )}
+
+              {/* Slot animado: alterna entre a pílula branca de busca e o botão verde "+ REGISTRAR ⌄" */}
+              <div className="relative flex items-center h-[30px]">
+                <form
+                  onSubmit={submitSearch}
+                  className={`flex items-center h-[30px] bg-white rounded-full overflow-hidden transition-all duration-200 ease-out [text-shadow:none] [&_svg]:!drop-shadow-none ${
+                    isSearchExpanded
+                      ? 'w-[150px] px-3 opacity-100 scale-100'
+                      : 'w-0 px-0 opacity-0 scale-95 pointer-events-none'
+                  }`}
+                >
+                  <input
+                    ref={desktopSearchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') submitSearch(e);
                     }}
-                    aria-label={t('search_clear')}
-                    className="ml-1 shrink-0 text-[#899aa9] group-focus-within:text-gray-500 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                ) : (
+                    aria-label={t('search_placeholder')}
+                    tabIndex={isSearchExpanded ? 0 : -1}
+                    className="no-focus-ring flex-1 min-w-0 h-full bg-transparent text-xs text-[#2c3440] border-0 outline-none p-0 normal-case tracking-normal font-normal"
+                  />
                   <button
                     type="submit"
                     aria-label={t('search_placeholder')}
-                    className="ml-1 shrink-0 text-[#899aa9] group-focus-within:text-gray-600 hover:text-white cursor-pointer"
+                    tabIndex={isSearchExpanded ? 0 : -1}
+                    className="ml-1.5 shrink-0 text-[#677786] hover:text-[#2c3440] cursor-pointer"
                   >
                     <Search className="w-3.5 h-3.5 stroke-[2.2]" />
                   </button>
-                )}
-              </form>
-            ) : (
-              <div className="flex items-center gap-3">
-                {/* Botão alternador: Lupa (🔍) quando fechado -> X (✕) quando aberto */}
-                {isSearchExpanded ? (
+                </form>
+
+                <div
+                  className={`flex items-center overflow-hidden transition-all duration-200 ease-out ${
+                    isSearchExpanded
+                      ? 'max-w-0 opacity-0 scale-95 pointer-events-none'
+                      : 'max-w-[170px] opacity-100 scale-100'
+                  }`}
+                >
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsSearchExpanded(false);
-                      setSearchQuery('');
-                    }}
-                    className="text-[#99aabb] hover:text-white p-0.5 transition-all duration-200 cursor-pointer flex items-center justify-center"
-                    title={t('search_clear')}
-                    aria-label={t('search_clear')}
+                    onClick={() => openLogModal()}
+                    className="bg-[#00b020] hover:bg-[#00c030] flex items-center gap-1 text-white font-bold uppercase text-[12px] px-2.5 h-[26px] rounded-l-[3px] cursor-pointer tracking-[0.06em] whitespace-nowrap shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-colors"
                   >
-                    <X className="w-[18px] h-[18px] stroke-[2.4]" />
+                    <Plus className="w-3.5 h-3.5 stroke-[3]" />
+                    <span>{t('nav_log')}</span>
                   </button>
-                ) : (
                   <button
                     type="button"
-                    onClick={() => {
-                      setIsSearchExpanded(true);
-                      window.requestAnimationFrame(() => {
-                        desktopSearchInputRef.current?.focus();
-                      });
-                    }}
-                    className="text-[#99aabb] hover:text-white p-0.5 transition-all duration-200 cursor-pointer flex items-center justify-center"
-                    title={t('search_label')}
-                    aria-label={t('search_label')}
+                    onClick={() => navigate('/list/new')}
+                    title={t('create_list_title')}
+                    aria-label={t('create_list_title')}
+                    className="bg-[#009d1c] hover:bg-[#00b020] px-1.5 h-[26px] rounded-r-[3px] border-l border-black/15 text-white cursor-pointer flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.15)] transition-colors"
                   >
-                    <Search className="w-[17px] h-[17px] stroke-[2.2]" />
+                    <ChevronDown className="w-3.5 h-3.5 stroke-[2.5]" />
                   </button>
-                )}
-
-                {/* Slot animado: alterna entre a pílula branca de busca e o botão verde "+ REGISTRAR ⌄" */}
-                <div className="relative flex items-center h-[30px]">
-                  <form
-                    onSubmit={submitSearch}
-                    className={`flex items-center h-[30px] bg-white rounded-full overflow-hidden transition-all duration-200 ease-out [text-shadow:none] [&_svg]:!drop-shadow-none ${
-                      isSearchExpanded
-                        ? 'w-[150px] px-3 opacity-100 scale-100'
-                        : 'w-0 px-0 opacity-0 scale-95 pointer-events-none'
-                    }`}
-                  >
-                    <input
-                      ref={desktopSearchInputRef}
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') submitSearch(e);
-                      }}
-                      aria-label={t('search_placeholder')}
-                      tabIndex={isSearchExpanded ? 0 : -1}
-                      className="no-focus-ring flex-1 min-w-0 h-full bg-transparent text-xs text-[#2c3440] border-0 outline-none p-0 normal-case tracking-normal font-normal"
-                    />
-                    <button
-                      type="submit"
-                      aria-label={t('search_placeholder')}
-                      tabIndex={isSearchExpanded ? 0 : -1}
-                      className="ml-1.5 shrink-0 text-[#677786] hover:text-[#2c3440] cursor-pointer"
-                    >
-                      <Search className="w-3.5 h-3.5 stroke-[2.2]" />
-                    </button>
-                  </form>
-
-                  <div
-                    className={`flex items-center overflow-hidden transition-all duration-200 ease-out ${
-                      isSearchExpanded
-                        ? 'max-w-0 opacity-0 scale-95 pointer-events-none'
-                        : 'max-w-[170px] opacity-100 scale-100'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => openLogModal()}
-                      className="bg-[#00b020] hover:bg-[#00c030] flex items-center gap-1 text-white font-bold uppercase text-[12px] px-2.5 h-[26px] rounded-l-[3px] cursor-pointer tracking-[0.06em] whitespace-nowrap shadow-[inset_0_1px_0_rgba(255,255,255,0.2)] transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                      <span>{t('nav_log')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigate('/list/new')}
-                      title={t('create_list_title')}
-                      aria-label={t('create_list_title')}
-                      className="bg-[#009d1c] hover:bg-[#00b020] px-1.5 h-[26px] rounded-r-[3px] border-l border-black/15 text-white cursor-pointer flex items-center justify-center shadow-[inset_0_1px_0_rgba(255,255,255,0.15)] transition-colors"
-                    >
-                      <ChevronDown className="w-3.5 h-3.5 stroke-[2.5]" />
-                    </button>
-                  </div>
                 </div>
               </div>
-            )}
+            </div>
           </div>
         </div>
       </div>

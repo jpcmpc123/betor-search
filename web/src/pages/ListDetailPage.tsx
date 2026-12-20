@@ -351,11 +351,6 @@ export const ListDetailPage: React.FC = () => {
     e.preventDefault();
     if (submittingComment) return;
 
-    if (!isAuthenticated || !authUser) {
-      window.dispatchEvent(new CustomEvent('mw:require-auth'));
-      return;
-    }
-
     const trimmed = commentText.trim();
     if (!trimmed) return;
     if (trimmed.length > 2000) {
@@ -371,7 +366,7 @@ export const ListDetailPage: React.FC = () => {
     setSubmittingComment(true);
 
     try {
-      if (supabase && isUuid(list.id)) {
+      if (supabase && isAuthenticated && authUser && isUuid(list.id)) {
         await waitForPendingList(list.id);
         const { data, error } = await supabase
           .from('list_comments')
@@ -405,7 +400,7 @@ export const ListDetailPage: React.FC = () => {
 
       const fallbackComment: ListComment = {
         id: `c-${Date.now()}`,
-        userId: authUser.id,
+        userId: authUser?.id ?? 'local',
         username: currentUsername,
         avatarUrl: currentAvatar,
         text: trimmed,

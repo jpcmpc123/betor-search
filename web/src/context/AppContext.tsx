@@ -96,10 +96,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [],
   );
 
-  // AuthProvider já garante que a sessão foi resolvida antes deste mount,
-  // então isAuthenticated é confiável aqui. DESLOGADO → estado visitante vazio.
+  // Carrega sempre do localStorage para funcionar diretamente sem login.
   const [user, setUser] = useState<UserProfile>(() => {
-    if (!isAuthenticated) return guestUser;
     const parsed = readLocalJson<UserProfile | null>(
       'lb_user',
       null,
@@ -111,51 +109,43 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return parsed;
   });
 
-  const [logs, setLogs] = useState<LogEntry[]>(() => {
-    if (!isAuthenticated) return initialLogs;
-    return readLocalJson<LogEntry[]>('lb_logs', initialLogs, Array.isArray);
-  });
+  const [logs, setLogs] = useState<LogEntry[]>(() =>
+    readLocalJson<LogEntry[]>('lb_logs', initialLogs, Array.isArray),
+  );
 
-  const [watchlist, setWatchlist] = useState<MovieShort[]>(() => {
-    if (!isAuthenticated) return [];
-    return readLocalJson<MovieShort[]>('lb_watchlist', [], Array.isArray);
-  });
+  const [watchlist, setWatchlist] = useState<MovieShort[]>(() =>
+    readLocalJson<MovieShort[]>('lb_watchlist', [], Array.isArray),
+  );
 
-  const [watchedMovieIds, setWatchedMovieIds] = useState<number[]>(() => {
-    if (!isAuthenticated) return initialWatchedIds;
-    return readLocalJson<number[]>('lb_watched', initialWatchedIds, Array.isArray);
-  });
+  const [watchedMovieIds, setWatchedMovieIds] = useState<number[]>(() =>
+    readLocalJson<number[]>('lb_watched', initialWatchedIds, Array.isArray),
+  );
 
-  const [likedMovieIds, setLikedMovieIds] = useState<number[]>(() => {
-    if (!isAuthenticated) return initialLikedIds;
-    return readLocalJson<number[]>('lb_likes', initialLikedIds, Array.isArray);
-  });
+  const [likedMovieIds, setLikedMovieIds] = useState<number[]>(() =>
+    readLocalJson<number[]>('lb_likes', initialLikedIds, Array.isArray),
+  );
 
-  const [ratingsMap, setRatingsMap] = useState<Record<number, number>>(() => {
-    if (!isAuthenticated) return initialRatings;
-    return readLocalJson<Record<number, number>>(
+  const [ratingsMap, setRatingsMap] = useState<Record<number, number>>(() =>
+    readLocalJson<Record<number, number>>(
       'lb_ratings',
       initialRatings,
       (v): v is Record<number, number> => typeof v === 'object' && v !== null && !Array.isArray(v),
-    );
-  });
+    ),
+  );
 
   const [top4MovieIds, setTop4MovieIds] = useState<number[]>(() => {
-    if (!isAuthenticated) return guestUser.top4MovieIds;
     const parsed = readLocalJson<number[]>('lb_top4', guestUser.top4MovieIds, Array.isArray);
     if (parsed.includes(157336)) return guestUser.top4MovieIds;
     return parsed;
   });
 
-  const [lists, setLists] = useState<MovieList[]>(() => {
-    if (!isAuthenticated) return [];
-    return readLocalJson<MovieList[]>('lb_lists', [], Array.isArray);
-  });
+  const [lists, setLists] = useState<MovieList[]>(() =>
+    readLocalJson<MovieList[]>('lb_lists', [], Array.isArray),
+  );
 
-  const [reviews, setReviews] = useState<Review[]>(() => {
-    if (!isAuthenticated) return [];
-    return readLocalJson<Review[]>('lb_reviews', initialReviewsList, Array.isArray);
-  });
+  const [reviews, setReviews] = useState<Review[]>(() =>
+    readLocalJson<Review[]>('lb_reviews', initialReviewsList, Array.isArray),
+  );
 
   const [movieOverrides, setMovieOverrides] = useState<
     Record<number, { poster?: string; backdrop?: string }>
@@ -226,47 +216,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     release_date?: string;
   } | null>(null);
 
-  // Sync with LocalStorage (apenas quando autenticado, evitando estado fantasma sem login)
+  // Sync with LocalStorage (persiste sempre localmente mesmo sem login)
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_user', user);
-  }, [user, isAuthenticated]);
+  }, [user]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_logs', logs);
-  }, [logs, isAuthenticated]);
+  }, [logs]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_watchlist', watchlist);
-  }, [watchlist, isAuthenticated]);
+  }, [watchlist]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_watched', watchedMovieIds);
-  }, [watchedMovieIds, isAuthenticated]);
+  }, [watchedMovieIds]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_likes', likedMovieIds);
-  }, [likedMovieIds, isAuthenticated]);
+  }, [likedMovieIds]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_ratings', ratingsMap);
-  }, [ratingsMap, isAuthenticated]);
+  }, [ratingsMap]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_top4', top4MovieIds);
-  }, [top4MovieIds, isAuthenticated]);
+  }, [top4MovieIds]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_lists', lists);
-  }, [lists, isAuthenticated]);
+  }, [lists]);
   useEffect(() => {
-    if (!isAuthenticated) return;
     scheduleStorageWrite('lb_reviews', reviews);
-  }, [reviews, isAuthenticated]);
+  }, [reviews]);
   useEffect(() => {
-    if (isAuthenticated) return;
     scheduleStorageWrite('lb_movie_overrides', movieOverrides);
-  }, [movieOverrides, isAuthenticated]);
+  }, [movieOverrides]);
 
   // ────────────────────────────────────────────────────────────────
   // Supabase integration — ativa apenas quando há usuário autenticado
@@ -490,10 +470,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const toggleWatchlist = useCallback(
     (movie: MovieShort) => {
-      if (!isAuthenticated || !authUser) {
-        window.dispatchEvent(new CustomEvent('mw:require-auth'));
-        return;
-      }
       const exists = watchlistSetRef.current.has(movie.id);
       rememberMovie(movie);
       setWatchlist((prev) => {
@@ -503,10 +479,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return [movie, ...prev];
       });
-      if (exists) {
-        void persistWatchlistRemoveRemote(authUser.id, movie.id);
-      } else {
-        void persistWatchlistAddRemote(authUser.id, movie, movieMetaRef.current);
+      if (isAuthenticated && authUser) {
+        if (exists) {
+          void persistWatchlistRemoveRemote(authUser.id, movie.id);
+        } else {
+          void persistWatchlistAddRemote(authUser.id, movie, movieMetaRef.current);
+        }
       }
     },
     [isAuthenticated, authUser, rememberMovie],
@@ -518,10 +496,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const toggleWatched = useCallback(
     (movieId: number) => {
-      if (!isAuthenticated || !authUser) {
-        window.dispatchEvent(new CustomEvent('mw:require-auth'));
-        return;
-      }
       const wasWatched = watchedSetRef.current.has(movieId);
       if (wasWatched) {
         const diaryEntries = logsRef.current.filter(
@@ -549,12 +523,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else {
         setWatchedMovieIds((prev) => (prev.includes(movieId) ? prev : [movieId, ...prev]));
       }
-      void persistQuickLogRemote(
-        authUser.id,
-        movieId,
-        { watched: !wasWatched },
-        movieMetaRef.current,
-      );
+      if (isAuthenticated && authUser) {
+        void persistQuickLogRemote(
+          authUser.id,
+          movieId,
+          { watched: !wasWatched },
+          movieMetaRef.current,
+        );
+      }
     },
     [isAuthenticated, authUser],
   );
@@ -565,10 +541,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const toggleLikeMovie = useCallback(
     (movieId: number) => {
-      if (!isAuthenticated || !authUser) {
-        window.dispatchEvent(new CustomEvent('mw:require-auth'));
-        return;
-      }
       const wasLiked = likedSetRef.current.has(movieId);
       const nextLiked = !wasLiked;
       setLikedMovieIds((prev) =>
@@ -577,12 +549,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (nextLiked && !watchedSetRef.current.has(movieId)) {
         setWatchedMovieIds((prev) => [movieId, ...prev]);
       }
-      void persistQuickLogRemote(
-        authUser.id,
-        movieId,
-        { liked: nextLiked },
-        movieMetaRef.current,
-      );
+      if (isAuthenticated && authUser) {
+        void persistQuickLogRemote(
+          authUser.id,
+          movieId,
+          { liked: nextLiked },
+          movieMetaRef.current,
+        );
+      }
     },
     [isAuthenticated, authUser],
   );
@@ -593,23 +567,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const setMovieRating = useCallback(
     (movieId: number, rating: number) => {
-      if (!isAuthenticated || !authUser) {
-        window.dispatchEvent(new CustomEvent('mw:require-auth'));
-        return;
-      }
       if (rating <= 0) {
         setRatingsMap((prev) => {
           const { [movieId]: _removed, ...rest } = prev;
           return rest;
         });
-        void persistQuickLogRemote(authUser.id, movieId, { rating: 0 }, movieMetaRef.current);
+        if (isAuthenticated && authUser) {
+          void persistQuickLogRemote(authUser.id, movieId, { rating: 0 }, movieMetaRef.current);
+        }
         return;
       }
       setRatingsMap((prev) => ({ ...prev, [movieId]: rating }));
       if (!watchedSetRef.current.has(movieId)) {
         setWatchedMovieIds((prev) => [movieId, ...prev]);
       }
-      void persistQuickLogRemote(authUser.id, movieId, { rating }, movieMetaRef.current);
+      if (isAuthenticated && authUser) {
+        void persistQuickLogRemote(authUser.id, movieId, { rating }, movieMetaRef.current);
+      }
     },
     [isAuthenticated, authUser],
   );
@@ -712,17 +686,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [],
   );
 
-  const openLogModal = useCallback(
-    (movie?: MovieShort) => {
-      if (!isAuthenticated) {
-        window.dispatchEvent(new CustomEvent('mw:require-auth'));
-        return;
-      }
-      setSelectedMovieForLog(movie || null);
-      setIsLogModalOpen(true);
-    },
-    [isAuthenticated],
-  );
+  const openLogModal = useCallback((movie?: MovieShort) => {
+    setSelectedMovieForLog(movie || null);
+    setIsLogModalOpen(true);
+  }, []);
 
   const closeLogModal = useCallback(() => {
     setIsLogModalOpen(false);
